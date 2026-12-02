@@ -1,8 +1,12 @@
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, Request, Response
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.responses import StreamingResponse
 
 from api.auth import resolve_principal
@@ -107,6 +111,9 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         await engine.dispose()
 
 
+READINESS_TIMEOUT_SECONDS = 2.0
+
+
 def _client_ip(request: Request) -> str:
     """Identify the caller for rate limiting without trusting a spoofable header."""
     return request.client.host if request.client else "unknown"
@@ -153,7 +160,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
-        if request.url.path == "/health":
+        # Health probes are unauthenticated by definition; both liveness and readiness
+        # stay outside the limiter so a platform check is never throttled.
+        if request.url.path.startswith("/health"):
             return await call_next(request)
 
         # Public login endpoints run before a session exists; /auth/me and /auth/logout
@@ -281,6 +290,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def health_check() -> dict[str, str]:
         """Return basic service liveness status."""
         return {"status": "ok"}
+
+    @application.get("/health/ready", tags=["system"])
+    async def readiness_check(request: Request) -> JSONResponse:
+        """Liveness says the process runs; readiness says it can actually answer a query.
+
+        A deploy that cannot reach its database still answers /health, which is why the
+        platform healthcheck and the uptime monitor should both point here.
+        """
+        engine = getattr(request.app.state, "db_engine", None)
+        if engine is None:
+            return JSONResponse(status_code=503, content={"status": "starting"})
+        try:
+            async with asyncio.timeout(READINESS_TIMEOUT_SECONDS):
+                async with engine.connect() as connection:
+                    await connection.execute(text("SELECT 1"))
+        except (TimeoutError, SQLAlchemyError, OSError):
+            return JSONResponse(
+                status_code=503, content={"status": "degraded", "database": "unreachable"}
+            )
+        return JSONResponse(status_code=200, content={"status": "ready", "database": "ok"})
 
     return application
 

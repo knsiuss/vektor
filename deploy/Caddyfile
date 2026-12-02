@@ -1,0 +1,8 @@
+# Caddy terminates TLS for the API so the Vercel frontend has an https backend URL.
+# The SSE endpoints need the flush_interval override, otherwise answers arrive in bursts.
+{$VEKTOR_API_DOMAIN} {
+	encode gzip
+	reverse_proxy api:8000 {
+		flush_interval -1
+	}
+}

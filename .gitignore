@@ -14,6 +14,7 @@ build/
 .env
 .env.*
 !.env.example
+!deploy/.env.deploy.example
 
 # IDE & OS
 .vscode/
@@ -23,6 +24,8 @@ Thumbs.db
 
 # Local databases (can contain conversations and document text)
 *.db
+*.db-wal
+*.db-shm
 *.sqlite3
 
 # TypeScript build info

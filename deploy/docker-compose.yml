@@ -1,0 +1,57 @@
+# Vektor API stack: Caddy (TLS) -> api (uvicorn) -> Postgres.
+# `docker compose up -d` + Docker enabled at boot is what keeps this on after a reboot.
+name: vektor
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-vektor}
+      POSTGRES_USER: ${POSTGRES_USER:-vektor}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.deploy}
+    volumes:
+      - vektor-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-vektor} -d ${POSTGRES_DB:-vektor}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # Not published: only the api container talks to it.
+
+  api:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file: .env.deploy
+    environment:
+      # Compose overrides the URL so the password lives in one place only.
+      VEKTOR_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-vektor}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-vektor}
+      VEKTOR_DB_AUTO_CREATE: "false"
+      PORT: "8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    expose:
+      - "8000"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      VEKTOR_API_DOMAIN: ${VEKTOR_API_DOMAIN:?set VEKTOR_API_DOMAIN in .env.deploy}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - api
+
+volumes:
+  vektor-db:
+  caddy-data:
+  caddy-config:

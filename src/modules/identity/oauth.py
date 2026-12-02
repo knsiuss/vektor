@@ -186,7 +186,7 @@ def sign_state(
     now: float | None = None,
 ) -> str:
     """Return a tamper-proof state token carrying the provider, the return origin, and an expiry."""
-    issued = int(now if now is not None else time.time())
+    issued = float(now if now is not None else time.time())
     payload = json.dumps(
         {"p": provider, "n": secrets.token_urlsafe(12), "t": issued, "o": origin}
     )

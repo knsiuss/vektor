@@ -19,7 +19,7 @@ export function WidgetManager() {
   const [saving, setSaving] = useState(false);
 
   const loadWidgets = useCallback(async () => {
-    const res = await fetch("/api/v1/widgets");
+    const res = await fetch("/api/backend/widgets");
     if (res.ok) setWidgets((await res.json()) as WidgetItem[]);
   }, []);
 
@@ -36,7 +36,7 @@ export function WidgetManager() {
         .split(",")
         .map((d) => d.trim())
         .filter(Boolean);
-      const res = await fetch("/api/v1/widgets", {
+      const res = await fetch("/api/backend/widgets", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: name.trim(), allowed_domains, welcome_message: welcome.trim() }),
@@ -52,7 +52,7 @@ export function WidgetManager() {
   }
 
   async function handleDelete(id: string) {
-    const res = await fetch(`/api/v1/widgets/${encodeURIComponent(id)}`, { method: "DELETE" });
+    const res = await fetch(`/api/backend/widgets/${encodeURIComponent(id)}`, { method: "DELETE" });
     if (res.ok) await loadWidgets();
   }
 

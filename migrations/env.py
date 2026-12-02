@@ -7,7 +7,9 @@ from core.config.settings import get_settings
 from core.database import Base, create_engine
 from modules.conversations import models as _conversation_models  # noqa: F401
 from modules.identity import models as _identity_models  # noqa: F401
+from modules.identity import org_models as _org_models  # noqa: F401
 from modules.knowledge import models as _knowledge_models  # noqa: F401
+from modules.mcp_client import models as _mcp_client_models  # noqa: F401
 from modules.usage import models as _usage_models  # noqa: F401
 
 target_metadata = Base.metadata

@@ -14,7 +14,7 @@ export function ApprovalQueue() {
   const [items, setItems] = useState<ApprovalItem[]>([]);
 
   const load = useCallback(async () => {
-    const res = await fetch("/api/v1/approvals");
+    const res = await fetch("/api/backend/approvals");
     if (res.ok) {
       const all = (await res.json()) as ApprovalItem[];
       setItems(all.filter((i) => i.status === "pending" || i.status === "approved"));
@@ -26,7 +26,7 @@ export function ApprovalQueue() {
   }, [load]);
 
   async function decide(id: string, decision: "approved" | "rejected") {
-    const res = await fetch(`/api/v1/approvals/${encodeURIComponent(id)}/decision`, {
+    const res = await fetch(`/api/backend/approvals/${encodeURIComponent(id)}/decision`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ decision }),
@@ -35,7 +35,7 @@ export function ApprovalQueue() {
   }
 
   async function execute(id: string) {
-    const res = await fetch(`/api/v1/approvals/${encodeURIComponent(id)}/execute`, {
+    const res = await fetch(`/api/backend/approvals/${encodeURIComponent(id)}/execute`, {
       method: "POST",
     });
     if (res.ok) await load();

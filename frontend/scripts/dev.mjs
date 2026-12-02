@@ -83,6 +83,8 @@ function backendCommand() {
 }
 
 async function main() {
+  // Watch only the backend source. Watching the repo root also watched frontend/.next,
+  // so every Next compile restarted uvicorn and killed chat turns mid-request.
   const backendArgs = [
     "-m",
     "uvicorn",
@@ -94,6 +96,8 @@ async function main() {
     "--port",
     "8000",
     "--reload",
+    "--reload-dir",
+    path.join(rootDir, "src"),
   ];
 
   if (await backendIsRunning()) {

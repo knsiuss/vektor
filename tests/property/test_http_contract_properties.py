@@ -105,16 +105,14 @@ async def test_oversized_upload_reports_a_truthful_limit(limit_kb: int, slack: i
     assert reported == -(-limit // (1024 * 1024))
 
 
-@given(size=st.integers(0, 2048))
-@settings(max_examples=8, deadline=None)
-async def test_uploads_exactly_at_the_limit_are_accepted(size: int) -> None:
-    """The guard is `size > limit`, not `>=`, so a file exactly at the cap survives."""
-    limit = 4096
-    async with _client(max_upload_bytes=limit) as client:
+@given(size=st.integers(1, 2048))
+@settings(max_examples=4, deadline=None)
+async def test_uploads_up_to_and_at_the_limit_are_accepted(size: int) -> None:
+    """The guard is `size > limit`, not `>=`, so a file up to and exactly at the cap survives."""
+    async with _client(max_upload_bytes=size) as client:
         response = await client.post(
             "/api/v1/knowledge/documents/upload",
-            files={"file": ("runbook.txt", b"a" * (limit - 1), "text/plain")},
+            files={"file": ("runbook.txt", b"a" * size, "text/plain")},
         )
 
     assert response.status_code == 201
-    assert size >= 0

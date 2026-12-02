@@ -16,6 +16,9 @@ class DocumentIngestInput(BaseModel):
     source: str = Field(default="manual", min_length=1, max_length=255)
     visibility: Visibility = "private"
     source_url: str | None = Field(default=None, max_length=512)
+    doc_type: str | None = Field(default=None, max_length=64)
+    service: str | None = Field(default=None, max_length=64)
+    environment: str | None = Field(default=None, max_length=64)
 
 
 class DocumentSummary(BaseModel):
@@ -32,6 +35,9 @@ class DocumentSummary(BaseModel):
     owner_id: str = ""
     visibility: str = "private"
     source_url: str | None = None
+    doc_type: str | None = None
+    service: str | None = None
+    environment: str | None = None
     last_synced_at: datetime | None = None
     is_stale: bool = False
 
@@ -72,6 +78,9 @@ class KnowledgeSearchInput(BaseModel):
     top_k: int = Field(default=4, ge=1, le=20)
     min_score: float = Field(default=0.2, ge=0.0, le=1.0)
     document_ids: list[str] | None = None
+    doc_type: str | None = Field(default=None, max_length=64)
+    service: str | None = Field(default=None, max_length=64)
+    environment: str | None = Field(default=None, max_length=64)
 
 
 class RetrievedChunk(BaseModel):

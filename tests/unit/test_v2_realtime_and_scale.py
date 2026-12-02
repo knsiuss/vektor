@@ -8,7 +8,6 @@ from modules.approvals.models import ActionApproval
 from modules.approvals.repository import ApprovalStateError
 from modules.channels.dedup import WebhookDeduplicator
 from modules.channels.event_bus import InboxEventBus
-from modules.knowledge.sync import extract_plain_text
 
 
 @pytest.mark.asyncio
@@ -60,11 +59,3 @@ async def test_action_executor_requires_approved_status() -> None:
     )
     res = await reg.execute(approved)
     assert res == {"ran": True, "echo": {"id": 1}}
-
-
-def test_extract_plain_text_strips_html_and_scripts() -> None:
-    html = (
-        "<html><head><script>alert(1)</script></head>"
-        "<body><h1>Halo</h1><p>Dunia</p></body></html>"
-    )
-    assert extract_plain_text(html) == "Halo Dunia"

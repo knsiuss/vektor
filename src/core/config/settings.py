@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     app_description: str = "Modular AI Operations platform."
     app_env: Literal["development", "staging", "production"] = "development"
     debug: bool = False
+    dev_bypass_auth: bool = False
     docs_enabled: bool = True
     # Create tables on startup (dev/tests). Set False in deployments that use Alembic.
     db_auto_create: bool = True
@@ -128,6 +129,7 @@ class Settings(BaseSettings):
 
     kms_master_key: SecretStr | None = None
     gateway_allow_local_endpoints: bool = False
+    redis_url: str | None = None
 
     @property
     def is_production(self) -> bool:
@@ -162,6 +164,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _enforce_production_safety(self) -> "Settings":
+        if self.app_env != "development" and self.dev_bypass_auth:
+            raise ValueError(
+                f"VEKTOR_DEV_BYPASS_AUTH must not be enabled when VEKTOR_APP_ENV={self.app_env}."
+            )
         if self.app_env != "development" and not self.parsed_api_keys():
             raise ValueError(
                 f"VEKTOR_API_KEYS must be configured when VEKTOR_APP_ENV={self.app_env}."

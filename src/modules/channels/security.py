@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import time
 from typing import Any
 
 from cryptography.exceptions import InvalidSignature
@@ -84,7 +85,11 @@ def decrypt_channel_config(
                 key_id=f"{connector_id}:{key}",
             )
             continue
-        if value.startswith(_ENC_PREFIX) and master_key.strip():
+        if value.startswith(_ENC_PREFIX):
+            if not master_key.strip():
+                raise ChannelSecretUnavailableError(
+                    "Channel credentials cannot be opened: no master key is configured."
+                )
             parts = value[len(_ENC_PREFIX) :].split(":", 1)
             if len(parts) == 2:
                 wrapped_dek, ciphertext = parts
@@ -96,6 +101,7 @@ def decrypt_channel_config(
                     key_id=f"{connector_id}:{key}",
                 )
                 continue
+            raise ChannelSecretUnavailableError("Channel credential envelope is malformed.")
         result[key] = value
     return result
 
@@ -111,16 +117,26 @@ def verify_meta_signature(raw_body: bytes, signature_header: str | None, app_sec
     return hmac.compare_digest(signature_header[len(prefix) :], expected)
 
 
+DISCORD_TIMESTAMP_MAX_SKEW_SECONDS = 300
+
+
 def verify_discord_signature(
     raw_body: bytes,
     signature_hex: str | None,
     timestamp: str | None,
     public_key_hex: str,
+    *,
+    now: float | None = None,
+    max_skew_seconds: int = DISCORD_TIMESTAMP_MAX_SKEW_SECONDS,
 ) -> bool:
-    """Verify Discord Interactions Ed25519 signature header."""
+    """Verify Discord Interactions Ed25519 signature and timestamp freshness."""
     if not signature_hex or not timestamp or not public_key_hex:
         return False
     try:
+        ts_val = int(timestamp)
+        current = time.time() if now is None else now
+        if abs(current - ts_val) > max_skew_seconds:
+            return False
         pub_key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_key_hex))
         pub_key.verify(bytes.fromhex(signature_hex), timestamp.encode("utf-8") + raw_body)
         return True

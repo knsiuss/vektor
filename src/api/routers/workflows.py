@@ -12,7 +12,9 @@ from api.dependencies import (
     get_principal,
     get_settings,
     get_usage_recorder,
+    require_budget,
 )
+from api.security import require_admin_role
 from core.config.settings import Settings
 from modules.conversations.repository import ConversationRepository
 from modules.identity.principal import Principal
@@ -23,6 +25,7 @@ from modules.tools.builtins import build_default_tool_registry
 from modules.usage.metered import MeteredProvider
 from modules.usage.models import KIND_CHAT
 from modules.usage.recorder import UsageRecorder
+from modules.usage.schemas import BudgetStatus
 from modules.workflows.repository import WorkflowRepository
 from modules.workflows.runner import WorkflowRunner
 from modules.workflows.schemas import (
@@ -58,7 +61,7 @@ def _build_runner(
     knowledge_repo = KnowledgeRepository(
         session=session, embedding_provider=embeddings, principal=principal
     )
-    conversation_repo = ConversationRepository(session=session)
+    conversation_repo = ConversationRepository(session=session, principal=principal)
     tool_registry = build_default_tool_registry(
         conversation_repo=conversation_repo,
         knowledge_repo=knowledge_repo,
@@ -90,6 +93,8 @@ async def create_workflow(
     principal: Annotated[Principal, Depends(get_principal)],
 ) -> WorkflowOut:
     """Create a new workflow definition for the caller's tenant."""
+    if any(step.allow_mutating for step in payload.steps):
+        require_admin_role(principal, action="Creating workflows with mutating tools")
     repo = WorkflowRepository(session=session, principal=principal)
     created = await repo.create_workflow(payload)
     await session.commit()
@@ -149,14 +154,19 @@ async def start_workflow_run(
     settings: Annotated[Settings, Depends(get_settings)],
     embeddings: Annotated[EmbeddingProvider, Depends(get_embedding_provider)],
     recorder: Annotated[UsageRecorder, Depends(get_usage_recorder)],
+    budget: Annotated[BudgetStatus, Depends(require_budget)],
 ) -> WorkflowRunOut:
     """Start executing a workflow until completion or a human_approval checkpoint."""
+    del budget
     repo = WorkflowRepository(session=session, principal=principal)
     workflow = await repo.get_workflow(workflow_id)
     if workflow is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found.")
     if not workflow.enabled:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Workflow is disabled.")
+    workflow_out = repo._to_workflow_out(workflow)
+    if any(step.allow_mutating for step in workflow_out.steps):
+        require_admin_role(principal, action="Running workflows with mutating tools")
 
     runner = _build_runner(
         request=request,
@@ -181,8 +191,11 @@ async def approve_workflow_run(
     settings: Annotated[Settings, Depends(get_settings)],
     embeddings: Annotated[EmbeddingProvider, Depends(get_embedding_provider)],
     recorder: Annotated[UsageRecorder, Depends(get_usage_recorder)],
+    budget: Annotated[BudgetStatus, Depends(require_budget)],
 ) -> WorkflowRunOut:
     """Approve or reject a workflow run paused at a human_approval checkpoint."""
+    del budget
+    require_admin_role(principal, action="Approving workflow checkpoints")
     repo = WorkflowRepository(session=session, principal=principal)
     found = await repo.get_run(run_id)
     if found is None:

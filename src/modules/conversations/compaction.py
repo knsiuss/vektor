@@ -44,11 +44,13 @@ class ConversationCompactor:
         if conversation is None:
             raise ConversationNotFoundError(conversation_id)
 
+        prior_summaries = [item for item in conversation.messages if item.role == SUMMARY_ROLE]
         replayable = [item for item in conversation.messages if item.role in ("user", "assistant")]
         if len(replayable) <= self._keep_last:
             return conversation
 
-        older = replayable[: -self._keep_last]
+        older_turns = replayable[: -self._keep_last]
+        older = [*prior_summaries, *older_turns]
         response = await self._provider.generate(
             ModelRequest(
                 messages=[
@@ -63,12 +65,13 @@ class ConversationCompactor:
         if not summary:
             return conversation
 
+        earliest = min(item.created_at for item in older)
         await self._repository.replace_messages_with_summary(
             conversation=conversation,
             message_ids=[item.id for item in older],
             content=f"{SUMMARY_PREFIX}\n{summary}",
             # Sort just ahead of the oldest surviving turn so the summary leads the history.
-            created_at=older[0].created_at - timedelta(microseconds=1),
+            created_at=earliest - timedelta(microseconds=1),
         )
         refreshed = await self._repository.get_conversation(conversation_id)
         return refreshed or conversation

@@ -42,6 +42,7 @@ export function Sidebar({
   view,
   onNavigate,
   check,
+  activeModel,
   userName,
   onOpenProfile,
   theme,
@@ -62,6 +63,8 @@ export function Sidebar({
   view: View;
   onNavigate: (view: View) => void;
   check: ConnectionCheck;
+  /** Model the next turn will actually use, when it is known. */
+  activeModel?: string | null;
   userName: string;
   onOpenProfile: () => void;
   theme: "light" | "dark";
@@ -201,7 +204,12 @@ export function Sidebar({
             <span className={`status-dot ${check.status}`} aria-hidden="true" />
             <span className="sidebar-label v-status-text">
               <strong>{statusText}</strong>
-              <small>Vektor Backend{check.status === "connected" && check.model ? ` \u00b7 ${check.model}` : ""}</small>
+              <small>
+                Vektor Backend
+                {check.status === "connected" && (activeModel || check.model)
+                  ? ` \u00b7 ${activeModel || check.model}`
+                  : ""}
+              </small>
             </span>
             <ConnectionBars active={check.status === "connected"} />
           </button>

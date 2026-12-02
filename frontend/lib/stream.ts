@@ -70,7 +70,10 @@ export async function streamChat(
           0,
         );
       }
-      throw new ApiError("Could not reach the frontend server. Try again.", 0);
+      throw new ApiError(
+        "Lost the connection to the app server. Check that `npm run dev` is still running, then try again.",
+        0,
+      );
     }
 
     if (!response.ok) throw await failureFrom(response);

@@ -1,10 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
-import { api, listProviderModels } from "@/lib/api";
-import { cleanModelName, fallbackModels } from "@/lib/models";
-import type { Connection, ProviderModel, ProviderName, ProviderProfile } from "@/lib/types";
+import { cleanModelName, configuredModelOption, filterModels } from "@/lib/models";
+import { loadModelCatalog, loadProfiles, loadProviderSetting } from "@/lib/provider-cache";
+import type { Connection, ProviderModel, ProviderProfile, ProviderSetting } from "@/lib/types";
 
 import { Check, LoaderCircle, Search, Settings } from "./icons";
 
@@ -22,64 +22,94 @@ export function ChatModelPopover({
   onManageApis?: () => void;
 }) {
   const [profiles, setProfiles] = useState<ProviderProfile[]>([]);
+  const [defaultSetting, setDefaultSetting] = useState<ProviderSetting | null>(null);
   const [activeTab, setActiveTab] = useState<string>(selectedProfileId ?? "default");
   const [models, setModels] = useState<ProviderModel[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [metadataLoaded, setMetadataLoaded] = useState(false);
+
+  const defaultProfile = useMemo(
+    () => profiles.find((profile) => profile.is_default) ?? null,
+    [profiles],
+  );
+  const configuredModel = defaultProfile?.model ?? defaultSetting?.model ?? null;
 
   useEffect(() => {
-    void api<ProviderProfile[]>("providers/profiles", connection)
-      .then(setProfiles)
-      .catch(() => setProfiles([]));
+    let cancelled = false;
+    void Promise.all([
+      loadProfiles(connection).catch(() => [] as ProviderProfile[]),
+      loadProviderSetting(connection),
+    ]).then(([loadedProfiles, setting]) => {
+      if (cancelled) return;
+      setProfiles(loadedProfiles);
+      setDefaultSetting(setting);
+      setMetadataLoaded(true);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [connection]);
 
-  const loadModels = useCallback(
-    async (tabId: string) => {
-      setLoading(true);
-      setError(null);
-      try {
-        if (tabId === "default") {
-          const catalog = await listProviderModels(connection, {
-            provider: "openrouter",
-            base_url: null,
-            api_key: null,
-          });
-          setModels(
-            catalog.models.length > 0 ? catalog.models : fallbackModels("openrouter"),
-          );
-          if (catalog.error) setError(catalog.error);
-        } else {
-          const profile = profiles.find((p) => p.id === tabId);
-          const catalog = await api<{ models: ProviderModel[]; error: string | null }>(
-            `providers/profiles/${tabId}/models`,
-            connection,
-            { method: "POST" },
-          );
-          const prov = (profile?.provider as ProviderName) || "custom";
-          setModels(catalog.models.length > 0 ? catalog.models : fallbackModels(prov));
-          if (catalog.error) setError(catalog.error);
-        }
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "Could not load models.");
-        setModels(fallbackModels("openrouter"));
-      } finally {
-        setLoading(false);
-      }
-    },
-    [connection, profiles],
-  );
-
   useEffect(() => {
-    void loadModels(activeTab);
-  }, [activeTab, loadModels]);
+    if (!metadataLoaded) return;
+    if (activeTab !== "default" && !profiles.some((profile) => profile.id === activeTab)) {
+      setActiveTab("default");
+      return;
+    }
+
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+
+    // The "Default API" tab follows the provider the backend would actually use, not a
+    // hardcoded vendor. Listing OpenRouter ids here is what sent foreign models upstream.
+    const target =
+      activeTab === "default"
+        ? defaultProfile
+          ? { kind: "profile" as const, profileId: defaultProfile.id }
+          : defaultSetting && (defaultSetting.api_key_configured || defaultSetting.base_url)
+            ? {
+                kind: "provider" as const,
+                provider: defaultSetting.provider,
+                baseUrl: defaultSetting.base_url,
+              }
+            : null
+        : (() => {
+            const profile = profiles.find((item) => item.id === activeTab);
+            return profile ? { kind: "profile" as const, profileId: profile.id } : null;
+          })();
+
+    const fallbackModel =
+      activeTab === "default"
+        ? configuredModel
+        : (profiles.find((item) => item.id === activeTab)?.model ?? null);
+
+    if (!target) {
+      // No credentials to list anything, and no configured model to fall back to.
+      setModels(configuredModelOption(fallbackModel));
+      setError("Add an API in Settings to browse models.");
+      setLoading(false);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    void loadModelCatalog(connection, target).then((catalog) => {
+      if (cancelled) return;
+      setModels(catalog.models.length > 0 ? catalog.models : configuredModelOption(fallbackModel));
+      if (catalog.models.length === 0 && catalog.error) setError(catalog.error);
+      setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, connection, defaultProfile, defaultSetting, profiles, configuredModel, metadataLoaded]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return models.slice(0, 40);
-    return models
-      .filter((m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q))
-      .slice(0, 40);
+    const matches = filterModels(models, query);
+    return matches.slice(0, 40);
   }, [models, query]);
 
   return (
@@ -92,18 +122,18 @@ export function ChatModelPopover({
           className={`cmp-tab ${activeTab === "default" ? "is-active" : ""}`}
           onClick={() => setActiveTab("default")}
         >
-          Default API
+          {defaultProfile ? `Default · ${defaultProfile.label}` : "Default API"}
         </button>
-        {profiles.map((p) => (
+        {profiles.map((profile) => (
           <button
             type="button"
             role="tab"
-            key={p.id}
-            aria-selected={activeTab === p.id}
-            className={`cmp-tab ${activeTab === p.id ? "is-active" : ""}`}
-            onClick={() => setActiveTab(p.id)}
+            key={profile.id}
+            aria-selected={activeTab === profile.id}
+            className={`cmp-tab ${activeTab === profile.id ? "is-active" : ""}`}
+            onClick={() => setActiveTab(profile.id)}
           >
-            {p.label}
+            {profile.label}
           </button>
         ))}
       </div>
@@ -113,7 +143,7 @@ export function ChatModelPopover({
         <input
           type="search"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(event) => setQuery(event.target.value)}
           placeholder="Search model..."
           autoFocus
         />

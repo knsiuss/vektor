@@ -17,6 +17,8 @@ class TenantPolicy(Base):
     allowed_models_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     daily_cap_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
     fallback_to_credits: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    pii_redaction_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    fallback_models_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

@@ -1,5 +1,6 @@
 import re
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import ColumnElement, and_, delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,7 +9,7 @@ from sqlalchemy.orm import selectinload
 from modules.conversations.models import Conversation, ConversationMessage
 from modules.conversations.schemas import ModelUsageBreakdown, UsageSummary
 from modules.identity.models import AuditLog
-from modules.identity.principal import DEV_PRINCIPAL, Principal
+from modules.identity.principal import Principal
 from modules.model_gateway.schemas import TokenUsage
 
 
@@ -27,11 +28,9 @@ class PermissionDeniedError(Exception):
 class ConversationRepository:
     """Async repository for persisting conversations and their message history."""
 
-    def __init__(self, session: AsyncSession, principal: Principal | None = None) -> None:
-        # Falling back to the development principal still scopes every query to one
-        # tenant; it never means "unscoped", so a forgotten call site cannot leak.
+    def __init__(self, session: AsyncSession, principal: Principal) -> None:
         self._session = session
-        self._principal = principal or DEV_PRINCIPAL
+        self._principal = principal
 
     @property
     def tenant_id(self) -> str:
@@ -136,7 +135,8 @@ class ConversationRepository:
 
     async def delete_conversation(self, conversation_id: str) -> bool:
         """Delete a conversation the caller owns or administers, auditing cross-user deletes."""
-        conversation = await self._load_conversation(conversation_id)
+        stmt = select(Conversation).where(Conversation.id == conversation_id)
+        conversation = (await self._session.execute(stmt)).scalar_one_or_none()
         if conversation is None or conversation.tenant_id != self._principal.tenant_id:
             return False
         if conversation.owner_id != self._principal.user_id:
@@ -158,6 +158,10 @@ class ConversationRepository:
         usage: TokenUsage | None = None,
         status: str | None = None,
         clarify_options: list[str] | None = None,
+        citations: list[dict[str, Any]] | None = None,
+        tool_calls: list[dict[str, Any]] | None = None,
+        grounding: dict[str, Any] | None = None,
+        reasoning: str | None = None,
     ) -> ConversationMessage:
         """Persist a new message into an existing conversation and bump updated_at."""
         message = ConversationMessage(
@@ -171,6 +175,10 @@ class ConversationRepository:
             total_tokens=usage.total_tokens if usage else 0,
             status=status,
             clarify_options=clarify_options,
+            citations_json=citations or None,
+            tool_calls_json=tool_calls or None,
+            grounding_json=grounding,
+            reasoning=reasoning,
         )
         conversation.updated_at = datetime.now(UTC)
         self._session.add(message)

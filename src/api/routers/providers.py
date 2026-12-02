@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.dependencies import get_db_session, get_principal, get_settings
+from api.turn_context import invalidate_turn_context
 from core.config.settings import Settings
 from core.netguard import UnresolvableHostError
 from modules.identity.principal import Principal
@@ -52,6 +53,14 @@ def _get_repository(
     principal: Annotated[Principal, Depends(get_principal)],
 ) -> ProviderSettingRepository:
     return ProviderSettingRepository(session=session)
+
+
+def _profile_repo(session: AsyncSession, settings: Settings) -> ProviderProfileRepository:
+    return ProviderProfileRepository(
+        session,
+        app_secret=profile_secret(settings),
+        legacy_secret=legacy_profile_secret(settings),
+    )
 
 
 async def _reject_unsafe_base_url(base_url: str | None, settings: Settings) -> None:
@@ -169,8 +178,10 @@ async def upsert_provider_settings(
     payload: ProviderSettingIn,
     principal: Annotated[Principal, Depends(get_principal)],
     repo: Annotated[ProviderSettingRepository, Depends(_get_repository)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> ProviderSettingOut:
     """Create or update the caller's provider settings."""
+    await _reject_unsafe_base_url(payload.base_url, settings)
     record = await repo.upsert(
         tenant_id=principal.tenant_id,
         user_id=principal.user_id,
@@ -180,6 +191,7 @@ async def upsert_provider_settings(
         base_url=payload.base_url,
         connection_status="disconnected",
     )
+    invalidate_turn_context(tenant_id=principal.tenant_id, user_id=principal.user_id)
     return _to_out(record)
 
 
@@ -187,7 +199,7 @@ async def upsert_provider_settings(
 async def test_provider_connection(
     payload: ProviderSettingIn,
     request: Request,
-    repo: Annotated[ProviderSettingRepository, Depends(_get_repository)],
+    _principal: Annotated[Principal, Depends(get_principal)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ConnectionCheckOut:
     """Probe the configured provider endpoint without persisting anything.
@@ -229,6 +241,7 @@ async def test_provider_connection(
             f"{base_url.rstrip('/')}/models",
             headers=headers,
             timeout=10.0,
+            follow_redirects=False,
         )
         latency_ms = round((datetime.now(UTC) - started).total_seconds() * 1000)
         if response.status_code == 401:
@@ -282,11 +295,7 @@ async def list_provider_profiles(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> list[ProviderProfileOut]:
     """List all saved AI provider API profiles for the current user."""
-    repo = ProviderProfileRepository(
-        session,
-        app_secret=profile_secret(settings),
-        legacy_secret=legacy_profile_secret(settings),
-    )
+    repo = _profile_repo(session, settings)
     return await repo.list_profiles(tenant_id=principal.tenant_id, user_id=principal.user_id)
 
 
@@ -299,11 +308,7 @@ async def create_provider_profile(
 ) -> ProviderProfileOut:
     """Save an additional AI provider API profile for multi-API model switching."""
     await _reject_unsafe_base_url(payload.base_url, settings)
-    repo = ProviderProfileRepository(
-        session,
-        app_secret=profile_secret(settings),
-        legacy_secret=legacy_profile_secret(settings),
-    )
+    repo = _profile_repo(session, settings)
     try:
         created = await repo.create_profile(
             tenant_id=principal.tenant_id,
@@ -326,11 +331,7 @@ async def delete_provider_profile(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> None:
     """Delete a saved AI provider API profile."""
-    repo = ProviderProfileRepository(
-        session,
-        app_secret=profile_secret(settings),
-        legacy_secret=legacy_profile_secret(settings),
-    )
+    repo = _profile_repo(session, settings)
     deleted = await repo.delete_profile(
         profile_id=profile_id,
         tenant_id=principal.tenant_id,
@@ -350,11 +351,7 @@ async def list_profile_models(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ModelCatalog:
     """Fetch live models for a saved API profile without exposing its key to the browser."""
-    repo = ProviderProfileRepository(
-        session,
-        app_secret=profile_secret(settings),
-        legacy_secret=legacy_profile_secret(settings),
-    )
+    repo = _profile_repo(session, settings)
     record = await repo.get_profile(
         profile_id=profile_id,
         tenant_id=principal.tenant_id,
@@ -362,11 +359,12 @@ async def list_profile_models(
     )
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile not found.")
+    await _reject_unsafe_base_url(record.base_url, settings)
     base_url = resolve_base_url(record.provider, record.base_url, settings.llm_base_url)
+    server_base = resolve_base_url("custom", None, settings.llm_base_url)
+    server_key = settings.llm_api_key.get_secret_value() if settings.llm_api_key else None
     try:
-        api_key = repo.decrypt_key(record) or (
-            settings.llm_api_key.get_secret_value() if settings.llm_api_key else None
-        )
+        api_key = repo.decrypt_key(record) or (server_key if base_url == server_base else None)
     except ProfileSecretUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)

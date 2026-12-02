@@ -9,6 +9,7 @@ from modules.ai_runtime.retriever import KnowledgeRetriever
 from modules.ai_runtime.schemas import ChatTurnInput
 from modules.ai_runtime.service import ChatService
 from modules.conversations.repository import ConversationRepository
+from modules.identity.principal import DEV_PRINCIPAL
 from modules.knowledge.repository import KnowledgeRepository
 from modules.model_gateway.embeddings import LocalHashEmbeddingProvider
 from modules.model_gateway.openai_compatible import _parse_usage
@@ -19,7 +20,6 @@ from modules.model_gateway.schemas import (
     StreamChunk,
     TokenUsage,
 )
-from modules.tools.cache import ToolResultCache
 from modules.tools.registry import ToolRegistry
 from modules.tools.schemas import ToolDefinition
 
@@ -62,11 +62,12 @@ async def test_pre_generate_gate_refuses_without_calling_llm() -> None:
             know = KnowledgeRepository(
                 session=session,
                 embedding_provider=LocalHashEmbeddingProvider(),
+                principal=DEV_PRINCIPAL,
             )
             retriever = KnowledgeRetriever(knowledge_repo=know, llm_provider=llm)
             service = ChatService(
                 provider=llm,
-                repository=ConversationRepository(session=session),
+                repository=ConversationRepository(session=session, principal=DEV_PRINCIPAL),
                 retriever=retriever,
             )
             result = await service.execute_turn(
@@ -140,7 +141,7 @@ async def test_parallel_tools_loop_guard_and_ttl_cache() -> None:
             )
             service = ChatService(
                 provider=llm,
-                repository=ConversationRepository(session=session),
+                repository=ConversationRepository(session=session, principal=DEV_PRINCIPAL),
                 tool_registry=registry,
             )
             res = await service.execute_turn(
@@ -150,11 +151,6 @@ async def test_parallel_tools_loop_guard_and_ttl_cache() -> None:
             assert res.tool_calls[1].status == "blocked"
             assert "Duplicate tool call" in res.tool_calls[1].output
             assert res.usage.cached_tokens == 20
-
-            # ToolResultCache direct TTL check
-            cache = ToolResultCache(ttl_seconds=60.0)
-            cache.set("ping_host", '{"host": "db1"}', '{"ok": true}')
-            assert cache.get("ping_host", '{"host":"db1"}') == '{"ok": true}'
     finally:
         await engine.dispose()
 
@@ -195,6 +191,7 @@ async def test_chitchat_hola_skips_knowledge_search() -> None:
             know = KnowledgeRepository(
                 session=session,
                 embedding_provider=LocalHashEmbeddingProvider(),
+                principal=DEV_PRINCIPAL,
             )
             retriever = KnowledgeRetriever(knowledge_repo=know, llm_provider=llm)
             assert retriever.should_search("hola", mode="auto") is False

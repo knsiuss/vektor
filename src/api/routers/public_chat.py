@@ -82,6 +82,8 @@ async def _resolve_visitor_context(
             detail="Tenant usage budget exceeded.",
         ) from exc
 
+    if widget.system_prompt:
+        request.state.system_prompt_override = widget.system_prompt
     recorder = UsageRecorder(
         session_factory=get_session_factory(request),
         principal=visitor_principal,

@@ -1,7 +1,8 @@
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.approvals.models import ActionApproval
@@ -122,6 +123,31 @@ class ApprovalRepository:
         row = (await self._session.execute(stmt)).scalar_one_or_none()
         if row is None:
             raise ApprovalNotFoundError("Approval request not found.")
+        return row
+
+    async def claim_for_execution(self, approval_id: str, tenant_id: str) -> ActionApproval:
+        """Atomically transition approved -> executed before running side effects.
+
+        Using a conditional UPDATE prevents concurrent /execute requests from running
+        the same mutating tool or webhook twice (TOCTOU race).
+        """
+        stmt = (
+            update(ActionApproval)
+            .where(
+                ActionApproval.id == approval_id,
+                ActionApproval.tenant_id == tenant_id,
+                ActionApproval.status == "approved",
+            )
+            .values(status="executed")
+        )
+        result = await self._session.execute(stmt)
+        if not isinstance(result, CursorResult) or result.rowcount != 1:
+            row = await self.get_for_tenant(approval_id, tenant_id)
+            validate_approval_transition(row.status, "executed")
+            raise ApprovalStateError("Approval could not be claimed for execution.")
+        await self._session.flush()
+        row = await self.get_for_tenant(approval_id, tenant_id)
+        await self._session.refresh(row)
         return row
 
     async def mark_executed(self, row: ActionApproval) -> ActionApproval:

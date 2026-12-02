@@ -1,18 +1,17 @@
 import asyncio
 import json
-import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
 from modules.ai_runtime.envelope import (
-    STATUS_MARKER,
     AssistantEnvelope,
     parse_assistant_output,
     strip_status_markers,
 )
 from modules.ai_runtime.grounding import verify_grounding
+from modules.ai_runtime.pii import PIIScrubber
 from modules.ai_runtime.prompt_loader import load_prompt
 from modules.ai_runtime.retriever import (
     ConfidenceLevel,
@@ -21,6 +20,7 @@ from modules.ai_runtime.retriever import (
     format_grounded_context,
 )
 from modules.ai_runtime.schemas import ChatStreamEvent, ChatTurnInput, ChatTurnResult
+from modules.ai_runtime.status_probe import _StatusProbe
 from modules.approvals.repository import ApprovalRepository
 from modules.conversations.context import select_budgeted_history
 from modules.conversations.models import Conversation
@@ -33,7 +33,6 @@ from modules.model_gateway.base import LLMProvider
 from modules.model_gateway.exceptions import ModelGatewayError
 from modules.model_gateway.schemas import ChatMessage, ModelRequest, ModelResponse, TokenUsage
 from modules.model_gateway.tool_calls import ToolCallAccumulator
-from modules.tools.cache import ToolResultCache
 from modules.tools.registry import ToolRegistry
 from modules.tools.schemas import ToolExecutionRecord
 from modules.tools.web import urls_in_text
@@ -65,96 +64,14 @@ _AMBIGUITY_NUDGE = (
 )
 
 
-_KNOWN_STATUSES = frozenset({"answer", "clarify", "unknown"})
-
-
-class _StatusProbe:
-    """Hold back only what could still be a status marker, so normal text streams at once."""
-
-    _LIMIT = 64
-    _MARKER_START = "<<status="
-
-    def __init__(self) -> None:
-        self._buffer = ""
-        self.resolved = False
-        self.status = "answer"
-        self.buffered = False
-        self._marker_seen = False
-
-    def feed(self, text: str) -> tuple[str, str | None]:
-        """Return (text safe to emit, status if it just resolved)."""
-        if self.resolved and "<" not in text and not self._buffer:
-            return text, None
-
-        self._buffer += text
-        emitted: list[str] = []
-        just_resolved: str | None = None
-
-        while True:
-            match = STATUS_MARKER.search(self._buffer)
-            if match is None:
-                break
-            # The first marker wins even when prose preceded it: the parser honours a
-            # marker anywhere, and the reader must not be told a different status.
-            if not self._marker_seen:
-                self._marker_seen = True
-                self.resolved = True
-                # An unrecognised word is not a status; the parser coerces it to "answer",
-                # and a typo must not swallow the rest of the stream.
-                matched = match.group(1).lower()
-                self.status = matched if matched in _KNOWN_STATUSES else "answer"
-                just_resolved = self.status
-                rest = self._buffer[match.end() :]
-                # Non-answer bodies are short and must be parsed before they reach the reader.
-                self.buffered = self.status != "answer" or rest.lstrip().startswith("{")
-            emitted.append(self._buffer[: match.start()])
-            self._buffer = self._buffer[match.end() :]
-
-        if self.resolved:
-            held = _marker_tail_start(self._buffer)
-            emitted.append(self._buffer[:held])
-            self._buffer = self._buffer[held:]
-            return "".join(emitted), just_resolved
-
-        stripped = self._buffer.lstrip()
-        if not stripped:
-            return "", just_resolved
-        if self._could_be_marker(stripped):
-            return "", just_resolved
-        self.resolved = True
-        self.status = "answer"
-        rest = self._buffer
-        self._buffer = ""
-        return rest, "answer"
-
-    def flush(self) -> str:
-        """Release anything still held when the stream ends without a resolution."""
-        rest = strip_status_markers(self._buffer)
-        self._buffer = ""
-        self.resolved = True
-        return rest
-
-    def _could_be_marker(self, text: str) -> bool:
-        if len(text) > self._LIMIT:
-            return False
-        compact = re.sub(r"\s+", "", text).lower()
-        if ">>" in compact:
-            return False
-        return self._MARKER_START.startswith(compact) or compact.startswith(self._MARKER_START)
-
-
-def _marker_tail_start(text: str) -> int:
-    """Index from which `text` must be held back because a marker may still complete."""
-    head = _StatusProbe._MARKER_START
-    position = text.find("<")
-    while position >= 0:
-        tail = text[position:]
-        if ">>" not in tail and len(tail) <= _StatusProbe._LIMIT:
-            compact = re.sub(r"\s+", "", tail).lower()
-            if head.startswith(compact) or compact.startswith(head):
-                return position
-        position = text.find("<", position + 1)
-    return len(text)
+def _normalize_tool_args(raw_args: str | dict[str, Any]) -> str:
+    if isinstance(raw_args, dict):
+        return json.dumps(raw_args, sort_keys=True, separators=(",", ":"))
+    try:
+        parsed = json.loads(raw_args)
+        return json.dumps(parsed, sort_keys=True, separators=(",", ":"))
+    except (ValueError, TypeError):
+        return str(raw_args).strip()
 
 
 class ChatService:
@@ -180,6 +97,7 @@ class ChatService:
         web_max_searches: int = 3,
         web_max_fetches: int = 3,
         approvals: ApprovalRepository | None = None,
+        pii_redaction_enabled: bool = False,
     ) -> None:
         self._provider = provider
         self._repository = repository
@@ -199,8 +117,55 @@ class ChatService:
         self._provider_resolver = provider_resolver
         self._web_max_searches = web_max_searches
         self._web_max_fetches = web_max_fetches
-        self._tool_cache = ToolResultCache(ttl_seconds=60.0)
         self._approvals = approvals
+        self._pii_redaction_enabled = pii_redaction_enabled
+        self._pii_scrubber = PIIScrubber()
+
+    def _redact_messages(
+        self,
+        messages: list[ChatMessage],
+    ) -> tuple[list[ChatMessage], dict[str, str]]:
+        if not self._pii_redaction_enabled:
+            return messages, {}
+        pii_map: dict[str, str] = {}
+        raw_to_token: dict[str, str] = {}
+        redacted: list[ChatMessage] = []
+        for msg in messages:
+            if msg.role not in ("user", "assistant") or not msg.content:
+                redacted.append(msg)
+                continue
+            result = self._pii_scrubber.redact(msg.content)
+            content = result.sanitized
+            remaps: list[tuple[str, str]] = []
+            for local_tok, raw in result.mapping.items():
+                canonical = raw_to_token.get(raw)
+                if canonical is None:
+                    prefix = local_tok.rsplit("_", 1)[0]
+                    idx = 1
+                    candidate = f"{prefix}_{idx}]"
+                    while candidate in pii_map:
+                        idx += 1
+                        candidate = f"{prefix}_{idx}]"
+                    canonical = candidate
+                    raw_to_token[raw] = canonical
+                    pii_map[canonical] = raw
+                if canonical != local_tok:
+                    remaps.append((local_tok, canonical))
+            if remaps:
+                placeholders: dict[str, str] = {}
+                for idx, (old_tok, new_tok) in enumerate(remaps):
+                    tmp = f"\x00PII_TMP_{idx}\x00"
+                    content = content.replace(old_tok, tmp)
+                    placeholders[tmp] = new_tok
+                for tmp, new_tok in placeholders.items():
+                    content = content.replace(tmp, new_tok)
+            redacted.append(msg.model_copy(update={"content": content}))
+        return redacted, pii_map
+
+    def _restore_pii(self, text: str, pii_map: dict[str, str]) -> str:
+        if not pii_map or not text:
+            return text
+        return self._pii_scrubber.restore(text, pii_map)
 
     async def _resolve_turn_provider(self, turn_input: ChatTurnInput) -> LLMProvider:
         if self._provider_resolver is not None:
@@ -271,6 +236,7 @@ class ChatService:
             confidence=outcome.confidence,
             ambiguous=outcome.ambiguous,
         )
+        working_messages, pii_map = self._redact_messages(working_messages)
 
         response, tool_records, total_usage = await self._run_with_tools(
             working_messages,
@@ -280,17 +246,20 @@ class ChatService:
             conversation_id=conversation.id,
         )
 
+        restored_content = self._restore_pii(response.content, pii_map)
+        restored_reasoning = self._restore_pii(response.reasoning, pii_map)
+
         web_citations = self._web_citations(tool_records)
         if web_citations:
             citations = [*citations, *web_citations]
 
         grounding = verify_grounding(
-            response.content,
+            restored_content,
             citations,
             [record.output for record in tool_records],
         )
 
-        envelope = self._apply_guardrail(parse_assistant_output(response.content), conversation)
+        envelope = self._apply_guardrail(parse_assistant_output(restored_content), conversation)
 
         await self._repository.append_message(
             conversation=conversation,
@@ -306,6 +275,10 @@ class ChatService:
             usage=total_usage,
             status=envelope.status,
             clarify_options=envelope.options or None,
+            citations=[c.model_dump(mode="json") for c in citations] or None,
+            tool_calls=[t.model_dump(mode="json") for t in tool_records] or None,
+            grounding=grounding.model_dump(mode="json"),
+            reasoning=restored_reasoning,
         )
         self._record_status(conversation, envelope.status)
 
@@ -321,7 +294,7 @@ class ChatService:
             citations=citations,
             tool_calls=tool_records,
             grounding=grounding,
-            reasoning=response.reasoning,
+            reasoning=restored_reasoning,
         )
 
     async def stream_turn(self, turn_input: ChatTurnInput) -> AsyncIterator[ChatStreamEvent]:
@@ -347,11 +320,6 @@ class ChatService:
                 mode=turn_input.retrieval_mode,
             )
         )
-        if should_search and turn_input.retrieval_mode == "auto" and not turn_input.document_ids:
-            docs = await self._retriever._repo.list_documents(limit=1)  # type: ignore[union-attr]
-            if not docs:
-                should_search = False
-
         if should_search:
             yield ChatStreamEvent(event="status", status="Searching knowledge base...")
 
@@ -382,7 +350,7 @@ class ChatService:
                 conversation=conversation,
                 role="assistant",
                 content=_GROUNDED_REFUSAL,
-                provider=self._provider.provider_name,
+                provider=active_provider.provider_name,
                 model=turn_input.model or "grounded-gate",
                 usage=TokenUsage(),
             )
@@ -390,7 +358,7 @@ class ChatService:
             yield ChatStreamEvent(
                 event="done",
                 conversation_id=conversation.id,
-                provider=self._provider.provider_name,
+                provider=active_provider.provider_name,
                 model=turn_input.model or "grounded-gate",
                 usage=TokenUsage(),
                 grounding=verify_grounding(_GROUNDED_REFUSAL, [], []),
@@ -405,12 +373,14 @@ class ChatService:
             confidence=outcome.confidence,
             ambiguous=outcome.ambiguous,
         )
+        messages, pii_map = self._redact_messages(messages)
 
         if citations:
             yield ChatStreamEvent(event="citations", citations=citations)
 
         accumulated_parts: list[str] = []
         probe = _StatusProbe()
+        stream_pii_buf = ""
         reasoning_parts: list[str] = []
         tool_records_all: list[ToolExecutionRecord] = []
         resolved_model = turn_input.model or "unknown"
@@ -453,8 +423,9 @@ class ChatService:
                     if chunk.usage is not None:
                         round_usage = chunk.usage
                     if chunk.reasoning:
-                        reasoning_parts.append(chunk.reasoning)
-                        yield ChatStreamEvent(event="reasoning", reasoning=chunk.reasoning)
+                        reasoning_piece = self._restore_pii(chunk.reasoning, pii_map)
+                        reasoning_parts.append(reasoning_piece)
+                        yield ChatStreamEvent(event="reasoning", reasoning=reasoning_piece)
                     if chunk.tool_call_deltas and offer_tools:
                         accumulator.add(chunk.tool_call_deltas)
                     if chunk.delta:
@@ -469,7 +440,25 @@ class ChatService:
                             # clarify / unknown / JSON bodies are held until the turn ends.
                             continue
                         if emit:
-                            yield ChatStreamEvent(event="delta", delta=emit)
+                            if not pii_map:
+                                yield ChatStreamEvent(event="delta", delta=emit)
+                            else:
+                                stream_pii_buf += emit
+                                open_idx = stream_pii_buf.rfind("[")
+                                if (
+                                    open_idx != -1
+                                    and "]" not in stream_pii_buf[open_idx:]
+                                    and len(stream_pii_buf) - open_idx <= 40
+                                ):
+                                    ready = stream_pii_buf[:open_idx]
+                                    stream_pii_buf = stream_pii_buf[open_idx:]
+                                else:
+                                    ready, stream_pii_buf = stream_pii_buf, ""
+                                if ready:
+                                    yield ChatStreamEvent(
+                                        event="delta",
+                                        delta=self._restore_pii(ready, pii_map),
+                                    )
 
                 prompt_tokens += round_usage.prompt_tokens
                 completion_tokens += round_usage.completion_tokens
@@ -498,7 +487,7 @@ class ChatService:
                     seen_calls=seen_calls,
                     web_state=web_state,
                 )
-                await self._request_approvals(
+                batch = await self._request_approvals(
                     batch, tools=tools, conversation_id=conversation.id
                 )
                 for record in batch:
@@ -524,7 +513,7 @@ class ChatService:
             yield ChatStreamEvent(event="error", detail=str(exc))
             return
 
-        full_reply = "".join(accumulated_parts)
+        full_reply = self._restore_pii("".join(accumulated_parts), pii_map)
         envelope = self._apply_guardrail(parse_assistant_output(full_reply), conversation)
         web_citations = self._web_citations(tool_records_all)
         if web_citations:
@@ -539,7 +528,12 @@ class ChatService:
         if not probe.resolved:
             pending = probe.flush()
             if pending:
-                yield ChatStreamEvent(event="delta", delta=pending)
+                stream_pii_buf += pending
+        if stream_pii_buf:
+            yield ChatStreamEvent(
+                event="delta", delta=self._restore_pii(stream_pii_buf, pii_map)
+            )
+            stream_pii_buf = ""
 
         if probe.buffered:
             yield ChatStreamEvent(
@@ -559,11 +553,15 @@ class ChatService:
             conversation=conversation,
             role="assistant",
             content=envelope.display_text,
-            provider=self._provider.provider_name,
+            provider=active_provider.provider_name,
             model=resolved_model,
             usage=final_usage,
             status=envelope.status,
             clarify_options=envelope.options or None,
+            citations=[c.model_dump(mode="json") for c in citations] or None,
+            tool_calls=[t.model_dump(mode="json") for t in tool_records_all] or None,
+            grounding=grounding.model_dump(mode="json"),
+            reasoning="".join(reasoning_parts) or None,
         )
         self._record_status(conversation, envelope.status)
 
@@ -571,7 +569,7 @@ class ChatService:
             event="done",
             status=envelope.status,
             conversation_id=conversation.id,
-            provider=self._provider.provider_name,
+            provider=active_provider.provider_name,
             model=resolved_model,
             usage=final_usage,
             grounding=grounding,
@@ -678,7 +676,7 @@ class ChatService:
                 seen_calls=seen_calls,
                 web_state=web_state,
             )
-            await self._request_approvals(
+            batch = await self._request_approvals(
                 batch, tools=self._tools, conversation_id=conversation_id
             )
             for exec_record in batch:
@@ -739,47 +737,49 @@ class ChatService:
     ) -> list[ToolExecutionRecord]:
         read_names = {d.name for d in tools.list_definitions(include_mutating=False)}
 
-        async def _run_one(call: Any) -> ToolExecutionRecord:
+        async def _run_one(call: Any) -> tuple[ToolExecutionRecord, int | None]:
             guard = self._web_guard(call, web_state)
             if guard is not None:
-                return guard
-            norm_args = ToolResultCache.normalize_args(call.arguments)
+                return guard, None
+            norm_args = _normalize_tool_args(call.arguments)
             key = (call.name, norm_args)
             if key in seen_calls:
-                return ToolExecutionRecord(
-                    call_id=call.id,
-                    tool_name=call.name,
-                    arguments={},
-                    status="blocked",
-                    output="Duplicate tool call blocked to prevent an execution loop.",
-                )
-            seen_calls.add(key)
-
-            if call.name in read_names:
-                cached = self._tool_cache.get(call.name, call.arguments)
-                if cached is not None:
-                    self._remember_web_urls(call.name, cached, web_state)
-                    return ToolExecutionRecord(
+                return (
+                    ToolExecutionRecord(
                         call_id=call.id,
                         tool_name=call.name,
                         arguments={},
-                        status="success",
-                        output=cached,
-                    )
+                        status="blocked",
+                        output="Duplicate tool call blocked to prevent an execution loop.",
+                    ),
+                    None,
+                )
+            seen_calls.add(key)
 
-            record = await self._execute_and_record_tool(
-                tools=tools,
+            started = time.perf_counter()
+            record = await tools.execute(
                 call_id=call.id,
                 tool_name=call.name,
                 raw_arguments=call.arguments,
                 allow_mutating=allow_mutating,
             )
+            duration_ms = int((time.perf_counter() - started) * 1000)
             if record.status == "success" and call.name in read_names:
-                self._tool_cache.set(call.name, call.arguments, record.output)
                 self._remember_web_urls(call.name, record.output, web_state)
-            return record
+            return record, duration_ms
 
-        return list(await asyncio.gather(*(_run_one(call) for call in calls)))
+        results = await asyncio.gather(*(_run_one(call) for call in calls))
+        records: list[ToolExecutionRecord] = []
+        # Record tool usage sequentially after gather so parallel tools never race on AsyncSession.
+        for record, duration_ms in results:
+            if duration_ms is not None and self._usage_repo is not None:
+                await self._usage_repo.record_tool_call(
+                    tool_name=record.tool_name,
+                    status=record.status,
+                    duration_ms=duration_ms,
+                )
+            records.append(record)
+        return records
 
     async def _request_approvals(
         self,
@@ -787,26 +787,37 @@ class ChatService:
         *,
         tools: ToolRegistry | None,
         conversation_id: str | None,
-    ) -> None:
+    ) -> list[ToolExecutionRecord]:
         """File a pending approval for every mutating call the guard refused to run.
 
-        The model asked for a change; the human decides. Without this the block was a dead
-        end, and the approvals queue could only ever be filled by hand.
+        Attaches the created ``approval_id`` onto each blocked mutating record so the
+        chat UI can offer an inline Approve & Run card without leaving the thread.
         """
         if self._approvals is None or tools is None or not records:
-            return
+            return list(records)
         tenant_id = self._repository.tenant_id
+        enriched: list[ToolExecutionRecord] = []
         for record in records:
-            if record.status != "blocked" or not record.arguments:
-                continue
-            if tools.risk_level_of(record.tool_name) != "mutating":
-                continue
-            await self._approvals.create_if_absent(
-                tenant_id=tenant_id,
-                tool_name=record.tool_name,
-                arguments=record.arguments,
-                conversation_id=conversation_id,
-            )
+            if (
+                record.status == "blocked"
+                and record.arguments
+                and tools.risk_level_of(record.tool_name) == "mutating"
+            ):
+                row = await self._approvals.create_if_absent(
+                    tenant_id=tenant_id,
+                    tool_name=record.tool_name,
+                    arguments=record.arguments,
+                    conversation_id=conversation_id,
+                )
+                approval_id = getattr(row, "id", None)
+                enriched.append(
+                    record.model_copy(update={"approval_id": approval_id})
+                    if approval_id is not None
+                    else record
+                )
+            else:
+                enriched.append(record)
+        return enriched
 
     def _web_guard(self, call: Any, state: _WebTurnState) -> ToolExecutionRecord | None:
         """Enforce per-turn web budgets and the fetch-URL allowlist before any network call."""
@@ -909,31 +920,6 @@ class ChatService:
                 )
             )
         return citations
-
-    async def _execute_and_record_tool(
-        self,
-        *,
-        tools: ToolRegistry,
-        call_id: str,
-        tool_name: str,
-        raw_arguments: str,
-        allow_mutating: bool,
-    ) -> ToolExecutionRecord:
-        started = time.perf_counter()
-        record = await tools.execute(
-            call_id=call_id,
-            tool_name=tool_name,
-            raw_arguments=raw_arguments,
-            allow_mutating=allow_mutating,
-        )
-        duration_ms = int((time.perf_counter() - started) * 1000)
-        if self._usage_repo is not None:
-            await self._usage_repo.record_tool_call(
-                tool_name=record.tool_name,
-                status=record.status,
-                duration_ms=duration_ms,
-            )
-        return record
 
     def _resolve_tool_schemas(
         self,

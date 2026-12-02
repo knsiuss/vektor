@@ -19,8 +19,10 @@ type VaultKey = {
 type TenantPolicy = {
   tenant_id: string;
   key_mode: "byok" | "managed";
+  fallback_models?: string[];
   daily_cap_usd: number | null;
   fallback_to_credits: boolean;
+  pii_redaction_enabled?: boolean;
 };
 
 type CreditBalance = {
@@ -32,6 +34,7 @@ export function VaultPolicyCard({ connection }: { connection: Connection }) {
   const [keys, setKeys] = useState<VaultKey[]>([]);
   const [policy, setPolicy] = useState<TenantPolicy | null>(null);
   const [balance, setBalance] = useState<CreditBalance | null>(null);
+  const [fallbackInput, setFallbackInput] = useState("");
   const [provider, setProvider] = useState("openrouter");
   const [label, setLabel] = useState("");
   const [apiKey, setApiKey] = useState("");
@@ -48,6 +51,7 @@ export function VaultPolicyCard({ connection }: { connection: Connection }) {
       ]);
       setKeys(k);
       setPolicy(p);
+      setFallbackInput((p.fallback_models ?? []).join(", "));
       setBalance(b);
     } catch {
       // Unconfigured or offline backend: keep card quiet until connected.
@@ -145,6 +149,39 @@ export function VaultPolicyCard({ connection }: { connection: Connection }) {
             />
             <span>Opt-in fallback to credits on BYOK error</span>
           </label>
+          <label className="wf-input-inline">
+            <input
+              type="checkbox"
+              checked={Boolean(policy.pii_redaction_enabled)}
+              disabled={busy}
+              onChange={(e) => void savePolicy({ pii_redaction_enabled: e.target.checked })}
+            />
+            <span>Redact PII before sending to upstream LLM</span>
+          </label>
+          <div className="wf-input-inline">
+            <input
+              type="text"
+              value={fallbackInput}
+              disabled={busy}
+              onChange={(e) => setFallbackInput(e.target.value)}
+              placeholder="Fallback models (comma-separated)"
+            />
+            <button
+              type="button"
+              className="button button-ghost"
+              disabled={busy}
+              onClick={() =>
+                void savePolicy({
+                  fallback_models: fallbackInput
+                    .split(",")
+                    .map((s) => s.trim())
+                    .filter(Boolean),
+                })
+              }
+            >
+              Save Fallbacks
+            </button>
+          </div>
         </div>
       )}
 

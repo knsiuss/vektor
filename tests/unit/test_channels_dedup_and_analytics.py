@@ -1,4 +1,4 @@
-from api.routers.channel_analytics import compute_deflection_rate
+from api.routers.channels import compute_deflection_rate
 from modules.channels.adapters import (
     parse_discord_interaction,
     parse_telegram_update,

@@ -6,6 +6,24 @@ _HEADING_RE = re.compile(r"^(#{1,3})\s+(.+)$")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n{2,}")
 
 
+def _fit_prefix(document_title: str, section_title: str, max_chunk_size: int) -> str:
+    """Build a chunk header prefix that leaves room for content within max_chunk_size."""
+    prefix_parts = [f"Doc: {document_title}"] if document_title else []
+    if section_title:
+        prefix_parts.append(f"Section: {section_title}")
+    if not prefix_parts:
+        return ""
+    prefix = f"[{' | '.join(prefix_parts)}]\n"
+    if len(prefix) < max_chunk_size:
+        return prefix
+    # Reserve at least half of chunk_size (min 1 char) for body text.
+    budget = max_chunk_size - max(1, max_chunk_size // 2)
+    if budget <= 4:
+        return ""
+    inner = " | ".join(prefix_parts)[: budget - 3]
+    return f"[{inner}]\n"
+
+
 def chunk_text(
     text: str,
     *,
@@ -17,19 +35,15 @@ def chunk_text(
     normalized = re.sub(r"\r\n?", "\n", text).strip()
     if not normalized:
         return []
+    safe_size = max(1, chunk_size)
 
     sections = _split_by_headings(normalized)
     chunks: list[str] = []
 
     for section_title, body in sections:
-        prefix_parts = [f"Doc: {document_title}"] if document_title else []
-        if section_title:
-            prefix_parts.append(f"Section: {section_title}")
-        prefix = f"[{' | '.join(prefix_parts)}]\n" if prefix_parts else ""
-
-        # The emitted chunk is prefix + segment, so the window must fit inside chunk_size.
-        window = max(1, chunk_size - len(prefix))
-        bounded_overlap = min(overlap, window // 2)
+        prefix = _fit_prefix(document_title, section_title, safe_size)
+        window = max(1, safe_size - len(prefix))
+        bounded_overlap = min(max(0, overlap), window // 2)
         for raw_segment in _sliding_window(body, chunk_size=window, overlap=bounded_overlap):
             chunks.append(f"{prefix}{raw_segment}")
 
@@ -102,18 +116,18 @@ async def semantic_chunk_text(
     if not normalized:
         return []
 
+    safe_max = max(1, max_chunk_chars)
     sections = _split_by_headings(normalized)
     chunks: list[str] = []
 
     for section_title, body in sections:
-        prefix_parts = [f"Doc: {document_title}"] if document_title else []
-        if section_title:
-            prefix_parts.append(f"Section: {section_title}")
-        prefix = f"[{' | '.join(prefix_parts)}]\n" if prefix_parts else ""
+        prefix = _fit_prefix(document_title, section_title, safe_max)
+        window = max(1, safe_max - len(prefix))
+        bounded_overlap = min(120, window // 2)
 
         sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(body) if s.strip()]
         if len(sentences) <= 2 or len(body) <= min_chunk_chars:
-            for seg in _sliding_window(body, chunk_size=max_chunk_chars, overlap=120):
+            for seg in _sliding_window(body, chunk_size=window, overlap=bounded_overlap):
                 chunks.append(f"{prefix}{seg}")
             continue
 
@@ -133,11 +147,11 @@ async def semantic_chunk_text(
             nxt = sentences[idx + 1]
             should_split = (
                 (sim <= threshold and current_len >= min_chunk_chars)
-                or (current_len + 1 + len(nxt) > max_chunk_chars and current_len >= min_chunk_chars)
+                or (current_len + 1 + len(nxt) > window and current_len >= min_chunk_chars)
             )
             if should_split:
                 joined = " ".join(current).strip()
-                for seg in _sliding_window(joined, chunk_size=max_chunk_chars, overlap=120):
+                for seg in _sliding_window(joined, chunk_size=window, overlap=bounded_overlap):
                     chunks.append(f"{prefix}{seg}")
                 current = [nxt]
                 current_len = len(nxt)
@@ -147,7 +161,7 @@ async def semantic_chunk_text(
 
         if current:
             joined = " ".join(current).strip()
-            for seg in _sliding_window(joined, chunk_size=max_chunk_chars, overlap=120):
+            for seg in _sliding_window(joined, chunk_size=window, overlap=bounded_overlap):
                 chunks.append(f"{prefix}{seg}")
 
     return chunks

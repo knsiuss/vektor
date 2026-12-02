@@ -1,5 +1,6 @@
 """Tenant BYOK key vault, policy, and managed credit endpoints."""
 
+import asyncio
 import json
 from datetime import datetime
 from typing import Annotated, Literal
@@ -10,7 +11,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.dependencies import get_db_session, get_principal, get_settings
-from api.security import SlidingWindowRateLimiter
+from api.security import SlidingWindowRateLimiter, require_admin_role
+from api.turn_context import invalidate_turn_context
 from core.config.settings import Settings, deployment_secret
 from modules.billing.ledger import CreditLedgerService
 from modules.identity.principal import Principal
@@ -62,16 +64,20 @@ class KeyOut(BaseModel):
 class TenantPolicyIn(BaseModel):
     key_mode: Literal["byok", "managed"] = "byok"
     allowed_models: list[str] = Field(default_factory=list)
+    fallback_models: list[str] = Field(default_factory=list)
     daily_cap_usd: float | None = Field(default=None, ge=0.0)
     fallback_to_credits: bool = False
+    pii_redaction_enabled: bool = False
 
 
 class TenantPolicyOut(BaseModel):
     tenant_id: str
     key_mode: str
     allowed_models: list[str]
+    fallback_models: list[str]
     daily_cap_usd: float | None
     fallback_to_credits: bool
+    pii_redaction_enabled: bool
 
 
 class CreditGrantIn(BaseModel):
@@ -118,6 +124,7 @@ async def create_vault_key(
     principal: Annotated[Principal, Depends(get_principal)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> KeyOut:
+    require_admin_role(principal, action="Registering tenant vault keys")
     decision = _KEY_WRITE_LIMITER.check(f"keys:{principal.tenant_id}:{principal.user_id}")
     if not decision.allowed:
         raise HTTPException(
@@ -128,7 +135,8 @@ async def create_vault_key(
     safe_url: str | None = None
     if payload.base_url and payload.base_url.strip():
         try:
-            safe_url = validate_custom_base_url(
+            safe_url = await asyncio.to_thread(
+                validate_custom_base_url,
                 payload.base_url,
                 allow_local=settings.gateway_allow_local_endpoints,
             )
@@ -158,6 +166,7 @@ async def rotate_vault_key(
     principal: Annotated[Principal, Depends(get_principal)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> KeyOut:
+    require_admin_role(principal, action="Rotating tenant vault keys")
     stmt = select(ProviderKey).where(
         ProviderKey.id == key_id,
         ProviderKey.tenant_id == principal.tenant_id,
@@ -188,6 +197,7 @@ async def delete_vault_key(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: Annotated[Principal, Depends(get_principal)],
 ) -> None:
+    require_admin_role(principal, action="Deleting tenant vault keys")
     stmt = select(ProviderKey).where(
         ProviderKey.id == key_id,
         ProviderKey.tenant_id == principal.tenant_id,
@@ -212,8 +222,10 @@ async def get_tenant_policy(
         tenant_id=policy.tenant_id,
         key_mode=policy.key_mode,
         allowed_models=json.loads(policy.allowed_models_json or "[]"),
+        fallback_models=json.loads(getattr(policy, "fallback_models_json", "[]") or "[]"),
         daily_cap_usd=policy.daily_cap_usd,
         fallback_to_credits=policy.fallback_to_credits,
+        pii_redaction_enabled=bool(getattr(policy, "pii_redaction_enabled", False)),
     )
 
 
@@ -224,19 +236,25 @@ async def update_tenant_policy(
     principal: Annotated[Principal, Depends(get_principal)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> TenantPolicyOut:
+    require_admin_role(principal, action="Updating tenant policy")
     resolver = KeyResolver(session, master_key=_master_key(settings))
     policy = await resolver.get_or_create_policy(principal.tenant_id)
     policy.key_mode = payload.key_mode
     policy.allowed_models_json = json.dumps(payload.allowed_models)
+    policy.fallback_models_json = json.dumps(payload.fallback_models)
     policy.daily_cap_usd = payload.daily_cap_usd
     policy.fallback_to_credits = payload.fallback_to_credits
+    policy.pii_redaction_enabled = payload.pii_redaction_enabled
     await session.commit()
+    invalidate_turn_context(tenant_id=principal.tenant_id)
     return TenantPolicyOut(
         tenant_id=policy.tenant_id,
         key_mode=policy.key_mode,
         allowed_models=payload.allowed_models,
+        fallback_models=payload.fallback_models,
         daily_cap_usd=policy.daily_cap_usd,
         fallback_to_credits=policy.fallback_to_credits,
+        pii_redaction_enabled=payload.pii_redaction_enabled,
     )
 
 

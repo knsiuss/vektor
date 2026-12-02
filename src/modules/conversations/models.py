@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -66,6 +67,10 @@ class ConversationMessage(Base):
     # "answer" | "clarify" | "unknown"; None for rows written before the envelope existed.
     status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     clarify_options: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    citations_json: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    tool_calls_json: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    grounding_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    reasoning: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

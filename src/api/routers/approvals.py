@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -7,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.dependencies import get_db_session, get_embedding_provider, get_principal
 from api.security import require_admin_role
+from core.netguard import validate as validate_netguard
 from modules.approvals.executor import (
     ActionExecutionError,
     ActionExecutorRegistry,
@@ -21,7 +23,7 @@ from modules.approvals.repository import (
 from modules.conversations.repository import ConversationRepository
 from modules.identity.principal import Principal
 from modules.knowledge.repository import KnowledgeRepository
-from modules.llm_gateway.ssrf import SSRFBlockedError, validate_custom_base_url
+from modules.llm_gateway.ssrf import SSRFBlockedError
 from modules.model_gateway.embeddings import EmbeddingProvider
 from modules.tools.builtins import build_default_tool_registry
 
@@ -41,7 +43,7 @@ def get_action_executors(
     needs the app's egress client and its own SSRF check.
     """
     tools = build_default_tool_registry(
-        conversation_repo=ConversationRepository(session=session),
+        conversation_repo=ConversationRepository(session=session, principal=principal),
         knowledge_repo=KnowledgeRepository(
             session=session, embedding_provider=embeddings, principal=principal
         ),
@@ -51,8 +53,22 @@ def get_action_executors(
     http_client = request.app.state.http_client
 
     async def _deliver_webhook(arguments: dict[str, Any]) -> dict[str, Any]:
-        url = validate_custom_base_url(str(arguments.get("url", "")), allow_local=False)
-        response = await http_client.post(url, json=arguments.get("body", {}), timeout=15.0)
+        target = await asyncio.to_thread(
+            validate_netguard,
+            str(arguments.get("url", "")),
+            ports=None,
+            allow_loopback=False,
+        )
+        headers = {"Host": target.host_header()}
+        extensions = {"sni_hostname": target.host} if target.scheme == "https" else None
+        response = await http_client.post(
+            target.connect_url(),
+            headers=headers,
+            json=arguments.get("body", {}),
+            timeout=15.0,
+            follow_redirects=False,
+            extensions=extensions,
+        )
         return {"status": "delivered", "status_code": response.status_code}
 
     registry.register("http_webhook", _deliver_webhook)
@@ -154,9 +170,10 @@ async def execute_approval(
     require_admin_role(principal, action="Executing an action")
     repo = ApprovalRepository(session)
     try:
-        row = await repo.get_for_tenant(approval_id, principal.tenant_id)
-        await executors.execute(row)
-        row = await repo.mark_executed(row)
+        # Claim atomically BEFORE executing side effects so concurrent requests cannot
+        # double-execute. If execution raises, the request transaction rolls back.
+        row = await repo.claim_for_execution(approval_id, principal.tenant_id)
+        await executors.execute(row, preclaimed=True)
     except ApprovalNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except (ApprovalStateError, ActionExecutionError) as exc:

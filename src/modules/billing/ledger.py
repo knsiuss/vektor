@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.billing.models import CreditLedgerEntry, CreditReservation
@@ -84,10 +85,21 @@ class CreditLedgerService:
         *,
         actual_cost_micros: int,
         markup_pct: float = 0.0,
+        tenant_id: str | None = None,
     ) -> int:
-        res = await self._get_open_reservation(reservation_id)
+        res = await self._get_open_reservation(reservation_id, tenant_id=tenant_id)
         charge = round(max(0, actual_cost_micros) * (1.0 + max(0.0, markup_pct)))
         refund = res.hold_micros - charge
+        if refund < 0:
+            available = await self.get_balance_micros(res.tenant_id)
+            if available + refund < 0:
+                raise InsufficientCreditsError(
+                    f"Settlement charge {charge} exceeds hold {res.hold_micros} + balance "
+                    f"{available}."
+                )
+        claimed = await self._claim_open_reservation(res.id, res.tenant_id, target="settled")
+        if not claimed:
+            raise ValueError(f"Reservation '{reservation_id}' is no longer open.")
         res.status = "settled"
         if refund != 0:
             self._session.add(
@@ -101,8 +113,11 @@ class CreditLedgerService:
         await self._session.flush()
         return charge
 
-    async def release(self, reservation_id: str) -> None:
-        res = await self._get_open_reservation(reservation_id)
+    async def release(self, reservation_id: str, *, tenant_id: str | None = None) -> None:
+        res = await self._get_open_reservation(reservation_id, tenant_id=tenant_id)
+        claimed = await self._claim_open_reservation(res.id, res.tenant_id, target="released")
+        if not claimed:
+            raise ValueError(f"Reservation '{reservation_id}' is no longer open.")
         res.status = "released"
         self._session.add(
             CreditLedgerEntry(
@@ -121,7 +136,10 @@ class CreditLedgerService:
             CreditReservation.expires_at <= cutoff,
         )
         stale = (await self._session.execute(stmt)).scalars().all()
+        released_count = 0
         for res in stale:
+            if not await self._claim_open_reservation(res.id, res.tenant_id, target="released"):
+                continue
             res.status = "released"
             self._session.add(
                 CreditLedgerEntry(
@@ -131,11 +149,31 @@ class CreditLedgerService:
                     ref_id=res.id,
                 )
             )
+            released_count += 1
         await self._session.flush()
-        return len(stale)
+        return released_count
 
-    async def _get_open_reservation(self, reservation_id: str) -> CreditReservation:
+    async def _claim_open_reservation(
+        self, reservation_id: str, tenant_id: str, *, target: str
+    ) -> bool:
+        stmt = (
+            update(CreditReservation)
+            .where(
+                CreditReservation.id == reservation_id,
+                CreditReservation.tenant_id == tenant_id,
+                CreditReservation.status == "open",
+            )
+            .values(status=target)
+        )
+        result = await self._session.execute(stmt)
+        return isinstance(result, CursorResult) and result.rowcount == 1
+
+    async def _get_open_reservation(
+        self, reservation_id: str, *, tenant_id: str | None = None
+    ) -> CreditReservation:
         stmt = select(CreditReservation).where(CreditReservation.id == reservation_id)
+        if tenant_id is not None:
+            stmt = stmt.where(CreditReservation.tenant_id == tenant_id)
         res = (await self._session.execute(stmt)).scalar_one_or_none()
         if res is None or res.status != "open":
             raise ValueError(f"Reservation '{reservation_id}' is missing or not open.")

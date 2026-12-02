@@ -63,18 +63,22 @@ async def _test_client(provider: _StubProvider) -> AsyncIterator[httpx.AsyncClie
     def _override_chat(
         session: Annotated[AsyncSession, Depends(get_db_session)],
     ) -> ChatService:
+        from modules.identity.principal import DEV_PRINCIPAL
+
         # Separate stub so `provider.generate_calls` only counts compaction work.
         return ChatService(
             provider=_StubProvider(reply_for_chat=True),
-            repository=ConversationRepository(session=session),
+            repository=ConversationRepository(session=session, principal=DEV_PRINCIPAL),
         )
 
     def _override_compactor(
         session: Annotated[AsyncSession, Depends(get_db_session)],
     ) -> ConversationCompactor:
+        from modules.identity.principal import DEV_PRINCIPAL
+
         return ConversationCompactor(
             provider=provider,
-            repository=ConversationRepository(session=session),
+            repository=ConversationRepository(session=session, principal=DEV_PRINCIPAL),
         )
 
     app.dependency_overrides[get_chat_service] = _override_chat

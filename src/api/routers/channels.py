@@ -1,13 +1,16 @@
+import asyncio
 from typing import Annotated, cast
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, HttpUrl
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.dependencies import get_db_session, get_principal, get_settings
+from api.security import require_admin_role
 from core.config.settings import Settings
-from modules.channels.models import ChannelConnector
+from modules.channels.models import ChannelConnector, ChannelSession
 from modules.channels.repository import ChannelNotFoundError, ChannelRepository
 from modules.channels.schemas import ChannelCreate, ChannelResponse
 from modules.channels.security import (
@@ -16,6 +19,7 @@ from modules.channels.security import (
     decrypt_channel_config,
 )
 from modules.identity.principal import Principal
+from modules.llm_gateway.ssrf import SSRFBlockedError, validate_custom_base_url
 
 router = APIRouter(prefix="/api/v1/channels", tags=["channels"])
 
@@ -56,6 +60,20 @@ async def create_channel(
     principal: Annotated[Principal, Depends(get_principal)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ChannelResponse:
+    require_admin_role(principal, action="Managing channels")
+    bridge_url = (payload.config.get("bridge_url") or "").strip()
+    if payload.channel_type == "whatsapp_qr" and bridge_url:
+        try:
+            await asyncio.to_thread(
+                validate_custom_base_url,
+                bridge_url,
+                allow_local=settings.gateway_allow_local_endpoints,
+            )
+        except SSRFBlockedError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Bridge URL is not allowed: {exc}",
+            ) from exc
     try:
         connector = await ChannelRepository(session).create(
             principal.tenant_id,
@@ -78,6 +96,91 @@ async def list_channels(
     return [_to_response(c) for c in connectors]
 
 
+class ChannelTypeMetrics(BaseModel):
+    channel_type: str
+    total_connectors: int
+    total_sessions: int
+    active_handovers: int
+    ai_deflection_rate: float
+
+
+class ChannelAnalyticsOut(BaseModel):
+    total_connectors: int
+    total_sessions: int
+    active_handovers: int
+    ai_deflection_rate: float
+    by_channel: list[ChannelTypeMetrics]
+
+
+def compute_deflection_rate(total_sessions: int, active_handovers: int) -> float:
+    """Percentage of sessions handled by AI without human handover (0.0 - 1.0)."""
+    if total_sessions <= 0:
+        return 1.0
+    handled_by_ai = max(0, total_sessions - active_handovers)
+    return round(handled_by_ai / total_sessions, 4)
+
+
+@router.get("/analytics", response_model=ChannelAnalyticsOut)
+async def get_channel_analytics(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    principal: Annotated[Principal, Depends(get_principal)],
+) -> ChannelAnalyticsOut:
+    """Aggregate connector and session counts directly in SQL using GROUP BY."""
+    conn_stmt = (
+        select(ChannelConnector.channel_type, func.count(ChannelConnector.id))
+        .where(ChannelConnector.tenant_id == principal.tenant_id)
+        .group_by(ChannelConnector.channel_type)
+    )
+    conn_rows = (await session.execute(conn_stmt)).all()
+
+    sess_stmt = (
+        select(
+            ChannelConnector.channel_type,
+            func.count(ChannelSession.id),
+            func.coalesce(
+                func.sum(case((ChannelSession.handover_mode.is_(True), 1), else_=0)),
+                0,
+            ),
+        )
+        .join(ChannelConnector, ChannelSession.connector_id == ChannelConnector.id)
+        .where(ChannelSession.tenant_id == principal.tenant_id)
+        .group_by(ChannelConnector.channel_type)
+    )
+    sess_rows = (await session.execute(sess_stmt)).all()
+
+    grouped: dict[str, dict[str, int]] = {}
+    for ctype, count in conn_rows:
+        grouped[str(ctype)] = {"connectors": int(count), "sessions": 0, "handovers": 0}
+    for ctype, total_s, handovers in sess_rows:
+        bucket = grouped.setdefault(
+            str(ctype), {"connectors": 0, "sessions": 0, "handovers": 0}
+        )
+        bucket["sessions"] = int(total_s)
+        bucket["handovers"] = int(handovers)
+
+    by_channel = [
+        ChannelTypeMetrics(
+            channel_type=ctype,
+            total_connectors=counts["connectors"],
+            total_sessions=counts["sessions"],
+            active_handovers=counts["handovers"],
+            ai_deflection_rate=compute_deflection_rate(counts["sessions"], counts["handovers"]),
+        )
+        for ctype, counts in sorted(grouped.items())
+    ]
+
+    total_connectors = sum(c.total_connectors for c in by_channel)
+    total_sessions = sum(c.total_sessions for c in by_channel)
+    active_handovers = sum(c.active_handovers for c in by_channel)
+    return ChannelAnalyticsOut(
+        total_connectors=total_connectors,
+        total_sessions=total_sessions,
+        active_handovers=active_handovers,
+        ai_deflection_rate=compute_deflection_rate(total_sessions, active_handovers),
+        by_channel=by_channel,
+    )
+
+
 @router.post("/{connector_id}/telegram/setup")
 async def setup_telegram_webhook(
     connector_id: str,
@@ -88,6 +191,18 @@ async def setup_telegram_webhook(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> dict[str, str]:
     """One-click Telegram Bot API setWebhook registration with secret_token."""
+    require_admin_role(principal, action="Configuring Telegram webhooks")
+    try:
+        await asyncio.to_thread(
+            validate_custom_base_url,
+            str(payload.public_base_url),
+            allow_local=settings.gateway_allow_local_endpoints,
+        )
+    except SSRFBlockedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Public base URL is not allowed: {exc}",
+        ) from exc
     try:
         connector = await ChannelRepository(session).get_for_tenant(
             connector_id, principal.tenant_id
@@ -129,6 +244,7 @@ async def delete_channel(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: Annotated[Principal, Depends(get_principal)],
 ) -> None:
+    require_admin_role(principal, action="Deleting channels")
     try:
         await ChannelRepository(session).delete(connector_id, principal.tenant_id)
     except ChannelNotFoundError as exc:

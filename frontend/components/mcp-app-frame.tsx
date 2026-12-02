@@ -133,6 +133,15 @@ export function McpAppFrame({
 
       if (msg.method === "tools/call") {
         const name = typeof msg.params?.name === "string" ? msg.params.name : "";
+        const WIDGET_ALLOWED_TOOLS = new Set([
+          "get_system_health",
+          "get_token_usage_report",
+          "render_ops_health_widget",
+        ]);
+        if (!WIDGET_ALLOWED_TOOLS.has(name)) {
+          reply(null, { code: -32601, message: `Tool '${name}' is not allowed from MCP widgets.` });
+          return;
+        }
         const args =
           msg.params?.arguments && typeof msg.params.arguments === "object"
             ? (msg.params.arguments as Record<string, unknown>)

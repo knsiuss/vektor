@@ -22,7 +22,7 @@ export function EvidencePanel({ artifactId, evidenceId, onClose }: EvidencePanel
   useEffect(() => {
     if (!evidenceId) return;
     setError(null);
-    fetch(`/api/v1/artifacts/${encodeURIComponent(artifactId)}/evidence/${encodeURIComponent(evidenceId)}`)
+    fetch(`/api/backend/artifacts/${encodeURIComponent(artifactId)}/evidence/${encodeURIComponent(evidenceId)}`)
       .then(async (res) => {
         if (!res.ok) throw new Error("Evidence not found");
         return (await res.json()) as EvidenceDetail;

@@ -1,18 +1,24 @@
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from typing import Annotated, cast
 
 import httpx
 from fastapi import Depends, HTTPException, Request, status
 from pydantic import SecretStr
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from api.turn_context import TurnContext, load_turn_context
 from core.config.settings import Settings
 from modules.ai_runtime.service import ChatService
+from modules.approvals.repository import ApprovalRepository
 from modules.conversations.compaction import ConversationCompactor
 from modules.conversations.repository import ConversationRepository
 from modules.identity.principal import Principal
 from modules.knowledge.extractors import DocumentExtractor
 from modules.knowledge.repository import KnowledgeRepository
+from modules.llm_gateway.ssrf import SSRFBlockedError, validate_custom_base_url
+from modules.model_gateway.base import LLMProvider
 from modules.model_gateway.embeddings import (
     EmbeddingProvider,
     LocalBGEEmbeddingProvider,
@@ -21,8 +27,8 @@ from modules.model_gateway.embeddings import (
     OpenAICompatibleEmbeddingProvider,
     VoyageEmbeddingProvider,
 )
+from modules.model_gateway.fallback import FallbackLLMProvider
 from modules.model_gateway.openai_compatible import OpenAICompatibleProvider
-from modules.prompts.repository import PromptRepository
 from modules.providers.catalog import resolve_base_url
 from modules.settings.profile_repo import (
     ProfileSecretUnavailableError,
@@ -30,7 +36,6 @@ from modules.settings.profile_repo import (
     legacy_profile_secret,
     profile_secret,
 )
-from modules.settings.repository import ProviderSettingRepository
 from modules.skills.registry import SkillRegistry
 from modules.tools.builtins import build_default_tool_registry
 from modules.usage.budget import BudgetExceededError, BudgetRepository
@@ -50,6 +55,14 @@ async def get_db_session(request: Request) -> AsyncIterator[AsyncSession]:
     )
     async with session_factory() as session:
         try:
+            principal = getattr(request.state, "principal", None)
+            if isinstance(principal, Principal):
+                bind = session.get_bind()
+                if getattr(getattr(bind, "dialect", None), "name", "") == "postgresql":
+                    await session.execute(
+                        text("SELECT set_config('app.tenant_id', :tid, true)"),
+                        {"tid": principal.tenant_id},
+                    )
             yield session
             await session.commit()
         except Exception:
@@ -120,6 +133,17 @@ def get_usage_recorder(
     return recorder
 
 
+_LOCAL_BGE_CACHE: dict[str, LocalBGEEmbeddingProvider] = {}
+
+
+def _get_cached_bge_provider(embedding_model: str) -> LocalBGEEmbeddingProvider:
+    cached = _LOCAL_BGE_CACHE.get(embedding_model)
+    if cached is None:
+        cached = LocalBGEEmbeddingProvider(embedding_model=embedding_model)
+        _LOCAL_BGE_CACHE[embedding_model] = cached
+    return cached
+
+
 def get_embedding_provider(
     request: Request,
     recorder: Annotated[UsageRecorder, Depends(get_usage_recorder)],
@@ -138,7 +162,7 @@ def get_embedding_provider(
         return LocalHashEmbeddingProvider()
 
     if backend == "local-bge":
-        return LocalBGEEmbeddingProvider(embedding_model=settings.llm_embedding_model)
+        return _get_cached_bge_provider(settings.llm_embedding_model)
 
     if backend == "ollama" or (backend == "auto" and embedding_provider_name.lower() == "ollama"):
         ollama_url = (
@@ -198,26 +222,26 @@ def get_document_extractor(
     )
 
 
-async def get_selected_model(
+async def get_turn_context(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: Annotated[Principal, Depends(get_principal)],
+) -> TurnContext:
+    """Load batched per-turn user and tenant settings (short-TTL cached)."""
+    return await load_turn_context(session, principal)
+
+
+async def get_selected_model(
+    turn_ctx: Annotated[TurnContext, Depends(get_turn_context)],
 ) -> str | None:
     """Return the model this user picked in settings, so the picker actually takes effect."""
-    record = await ProviderSettingRepository(session=session).get(
-        tenant_id=principal.tenant_id,
-        user_id=principal.user_id,
-    )
-    return record.model if record and record.model else None
+    return turn_ctx.selected_model
 
 
 async def get_system_prompt(
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: Annotated[Principal, Depends(get_principal)],
+    turn_ctx: Annotated[TurnContext, Depends(get_turn_context)],
 ) -> str | None:
     """Return the user's Markdown persona override, or None to use the shipped default."""
-    return await PromptRepository(
-        session, tenant_id=principal.tenant_id, user_id=principal.user_id
-    ).get("system")
+    return turn_ctx.system_prompt
 
 
 def _build_chat_service(
@@ -230,6 +254,8 @@ def _build_chat_service(
     recorder: UsageRecorder,
     selected_model: str | None = None,
     system_prompt: str | None = None,
+    fallback_models: tuple[str, ...] = (),
+    pii_redaction_enabled: bool = False,
 ) -> ChatService:
     base_provider = OpenAICompatibleProvider(
         provider_name=settings.llm_provider_name,
@@ -239,7 +265,12 @@ def _build_chat_service(
         timeout_seconds=settings.llm_timeout_seconds,
         client=http_client,
     )
-    chat_provider = MeteredProvider(base_provider, recorder, kind=KIND_CHAT)
+    metered_chat: LLMProvider = MeteredProvider(base_provider, recorder, kind=KIND_CHAT)
+    chat_provider: LLMProvider = (
+        FallbackLLMProvider(metered_chat, fallback_models=fallback_models)
+        if fallback_models
+        else metered_chat
+    )
     rewrite_provider = MeteredProvider(base_provider, recorder, kind=KIND_REWRITE)
     repository = ConversationRepository(session=session, principal=principal)
     knowledge_repo = KnowledgeRepository(
@@ -256,7 +287,10 @@ def _build_chat_service(
         tenant_id=principal.tenant_id,
     )
     usage_repo = UsageEventRepository(session=session, principal=principal)
-    skill_catalog = SkillRegistry(settings.skills_dir).format_catalog_prompt()
+    skill_catalog = SkillRegistry(
+        settings.skills_dir, tenant_id=principal.tenant_id
+    ).format_catalog_prompt()
+    approvals_repo = ApprovalRepository(session=session)
     tracer = Tracer(
         enabled=settings.langfuse_enabled,
         public_key=settings.langfuse_public_key,
@@ -273,7 +307,7 @@ def _build_chat_service(
         legacy_secret=legacy_profile_secret(settings),
     )
 
-    async def _resolve_provider(profile_id: str | None) -> MeteredProvider | None:
+    async def _resolve_provider(profile_id: str | None) -> LLMProvider | None:
         record = None
         if profile_id:
             record = await profile_repo.get_profile(
@@ -301,19 +335,37 @@ def _build_chat_service(
         try:
             raw_key = profile_repo.decrypt_key(record)
         except ProfileSecretUnavailableError:
-            raw_key = None
+            # Corrupted or undecryptable saved profile key: fall back to default provider.
+            return None
         resolved_url = resolve_base_url(record.provider, record.base_url, settings.llm_base_url)
         if record.provider == "google" and not record.base_url:
             resolved_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+        if record.base_url and record.base_url.strip():
+            try:
+                await asyncio.to_thread(
+                    validate_custom_base_url,
+                    resolved_url,
+                    allow_local=settings.gateway_allow_local_endpoints,
+                )
+            except SSRFBlockedError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Profile base URL is not allowed: {exc}",
+                ) from exc
+        server_base = resolve_base_url("custom", None, settings.llm_base_url)
+        fallback_key = settings.llm_api_key if resolved_url == server_base else None
         provider_inst = OpenAICompatibleProvider(
             provider_name=record.provider,
-            api_key=SecretStr(raw_key) if raw_key else settings.llm_api_key,
+            api_key=SecretStr(raw_key) if raw_key else fallback_key,
             base_url=resolved_url,
             default_model=record.model,
             timeout_seconds=settings.llm_timeout_seconds,
             client=http_client,
         )
-        return MeteredProvider(provider_inst, recorder, kind=KIND_CHAT)
+        metered_profile = MeteredProvider(provider_inst, recorder, kind=KIND_CHAT)
+        if fallback_models:
+            return FallbackLLMProvider(metered_profile, fallback_models=fallback_models)
+        return metered_profile
 
     return ChatService(
         provider=chat_provider,
@@ -321,6 +373,7 @@ def _build_chat_service(
         retriever=retriever,
         tool_registry=tool_registry,
         usage_repo=usage_repo,
+        approvals=approvals_repo,
         system_prompt=system_prompt,
         skill_catalog=skill_catalog,
         tracer=tracer,
@@ -332,6 +385,7 @@ def _build_chat_service(
         stale_days=settings.retrieval_stale_days,
         web_max_searches=settings.web_max_searches,
         web_max_fetches=settings.web_max_fetches,
+        pii_redaction_enabled=pii_redaction_enabled,
     )
 
 
@@ -341,8 +395,7 @@ def get_chat_service(
     embeddings: Annotated[EmbeddingProvider, Depends(get_embedding_provider)],
     principal: Annotated[Principal, Depends(get_principal)],
     recorder: Annotated[UsageRecorder, Depends(get_usage_recorder)],
-    selected_model: Annotated[str | None, Depends(get_selected_model)],
-    system_prompt: Annotated[str | None, Depends(get_system_prompt)],
+    turn_ctx: Annotated[TurnContext, Depends(get_turn_context)],
 ) -> ChatService:
     """Build a ChatService wired to LLM provider, RAG retriever, and tool registry."""
     return _build_chat_service(
@@ -352,8 +405,10 @@ def get_chat_service(
         embeddings=embeddings,
         principal=principal,
         recorder=recorder,
-        selected_model=selected_model,
-        system_prompt=system_prompt,
+        selected_model=turn_ctx.selected_model,
+        system_prompt=turn_ctx.system_prompt,
+        fallback_models=turn_ctx.fallback_models,
+        pii_redaction_enabled=turn_ctx.pii_redaction_enabled,
     )
 
 
@@ -381,7 +436,7 @@ def get_conversation_compactor(
     )
     return ConversationCompactor(
         provider=provider,
-        repository=ConversationRepository(session=session),
+        repository=ConversationRepository(session=session, principal=principal),
     )
 
 
@@ -393,17 +448,20 @@ def get_chat_service_factory(
     embeddings: Annotated[EmbeddingProvider, Depends(get_embedding_provider)],
     principal: Annotated[Principal, Depends(get_principal)],
     recorder: Annotated[UsageRecorder, Depends(get_usage_recorder)],
-    selected_model: Annotated[str | None, Depends(get_selected_model)],
-    system_prompt: Annotated[str | None, Depends(get_system_prompt)],
+    turn_ctx: Annotated[TurnContext, Depends(get_turn_context)],
 ) -> ChatServiceFactory:
     """Return a factory that binds a ChatService to a caller-owned session (for streaming)."""
     settings = cast(Settings, request.app.state.settings)
     http_client = cast(httpx.AsyncClient | None, getattr(request.app.state, "http_client", None))
 
     def _factory(session: AsyncSession) -> ChatService:
-        # A channel webhook resolves the end user from its payload; that identity overrides
-        # the one authentication produced, because the conversation belongs to the sender.
+        # A channel webhook or public widget resolves the end user (and optional persona)
+        # from its own config rather than the caller's personal prompt.
         acting = getattr(request.state, "acting_principal", None)
+        prompt_override = getattr(request.state, "system_prompt_override", None)
+        resolved_prompt = (
+            prompt_override if prompt_override is not None else turn_ctx.system_prompt
+        )
         return _build_chat_service(
             settings=settings,
             http_client=http_client,
@@ -411,8 +469,10 @@ def get_chat_service_factory(
             embeddings=embeddings,
             principal=acting or principal,
             recorder=recorder,
-            selected_model=selected_model,
-            system_prompt=system_prompt,
+            selected_model=turn_ctx.selected_model,
+            system_prompt=resolved_prompt,
+            fallback_models=turn_ctx.fallback_models,
+            pii_redaction_enabled=turn_ctx.pii_redaction_enabled,
         )
 
     return _factory

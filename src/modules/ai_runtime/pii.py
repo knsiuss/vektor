@@ -4,7 +4,8 @@ from dataclasses import dataclass
 _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     # Credentials first: a secret that also looks like a number must not be half-masked by
     # a broader pattern applied before it.
-    ("SECRET", re.compile(r"\b(?:sk|rk|ghp|gho|xox[baprs])[-_][A-Za-z0-9_-]{12,}\b")),
+    ("SECRET", re.compile(r"\b(?:sk|rk|pk|gsk|ghp|gho|xox[baprs])[-_][A-Za-z0-9_-]{12,}\b")),
+    ("GOOGLEKEY", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("AWSKEY", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
     ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")),
     ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
@@ -32,8 +33,11 @@ class PIIScrubber:
             def _replace(match: re.Match[str], lbl: str = label) -> str:
                 raw = match.group(0)
                 idx = counters.get(lbl, 0) + 1
-                counters[lbl] = idx
                 token = f"[REDACTED_{lbl}_{idx}]"
+                while token in text or token in mapping:
+                    idx += 1
+                    token = f"[REDACTED_{lbl}_{idx}]"
+                counters[lbl] = idx
                 mapping[token] = raw
                 return token
 

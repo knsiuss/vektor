@@ -35,7 +35,12 @@ class ProviderTimeoutError(ModelGatewayError):
 
 
 class ProviderResponseError(ModelGatewayError):
-    """Raised when a provider returns an HTTP error or malformed/untrusted payload."""
+    """Raised when a provider returns an HTTP error or malformed/untrusted payload.
+
+    Carries the upstream status and, when the provider rejected the model id, the model
+    that was requested. Callers use that to show an actionable error instead of raw
+    upstream text.
+    """
 
     def __init__(
         self,
@@ -43,5 +48,9 @@ class ProviderResponseError(ModelGatewayError):
         *,
         provider: str,
         retryable: bool = False,
+        status_code: int | None = None,
+        model: str | None = None,
     ) -> None:
         super().__init__(message, provider=provider, retryable=retryable)
+        self.status_code = status_code
+        self.model = model

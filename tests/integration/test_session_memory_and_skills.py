@@ -19,7 +19,9 @@ async def test_session_memory_and_skills_tools(tmp_path: Path) -> None:
 
     try:
         async with factory() as session:
-            conv_repo = ConversationRepository(session=session)
+            from modules.identity.principal import DEV_PRINCIPAL
+
+            conv_repo = ConversationRepository(session=session, principal=DEV_PRINCIPAL)
             conv = await conv_repo.create_conversation(title="Postgres Incident")
             await conv_repo.append_message(
                 conversation=conv,
@@ -32,6 +34,7 @@ async def test_session_memory_and_skills_tools(tmp_path: Path) -> None:
             know_repo = KnowledgeRepository(
                 session=session,
                 embedding_provider=LocalHashEmbeddingProvider(),
+                principal=DEV_PRINCIPAL,
             )
             registry = build_default_tool_registry(
                 conversation_repo=conv_repo,

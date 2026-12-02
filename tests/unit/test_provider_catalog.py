@@ -165,6 +165,7 @@ async def test_provider_selection_decides_which_endpoint_is_listed() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         captured["url"] = str(request.url)
         captured["auth"] = request.headers.get("authorization", "")
+        captured["goog_key"] = request.headers.get("x-goog-api-key", "")
         return httpx.Response(200, json={"data": [{"id": "gemini-2.0-flash"}]})
 
     http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -184,7 +185,8 @@ async def test_provider_selection_decides_which_endpoint_is_listed() -> None:
 
     await http_client.aclose()
     assert captured["url"].startswith("https://generativelanguage.googleapis.com/v1beta/models")
-    assert "key=google-key" in captured["url"]
+    assert "google-key" not in captured["url"]
+    assert captured["goog_key"] == "google-key"
     assert catalog.source == "provider"
     assert catalog.endpoint.startswith("https://generativelanguage.googleapis.com")
 

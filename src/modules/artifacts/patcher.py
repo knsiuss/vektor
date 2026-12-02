@@ -45,10 +45,10 @@ def apply_ir_patch(source: dict[str, Any], patch: dict[str, Any]) -> dict[str, A
 
     if op == "delete_block":
         block_id = patch.get("block_id")
-        new_blocks = [b for b in blocks if not (isinstance(b, dict) and b.get("id") == block_id)]
-        if len(new_blocks) == len(blocks):
-            raise InvalidPatchError(f"Block '{block_id}' not found.")
-        updated["blocks"] = new_blocks
-        return updated
+        for idx, blk in enumerate(blocks):
+            if isinstance(blk, dict) and blk.get("id") == block_id:
+                del blocks[idx]
+                return updated
+        raise InvalidPatchError(f"Block '{block_id}' not found.")
 
     raise InvalidPatchError(f"Unsupported patch op: {op}")

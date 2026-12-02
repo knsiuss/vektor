@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.identity.models import AuthSession, OAuthAccount
 from modules.identity.oauth import OAuthProfile
-from modules.identity.principal import DEFAULT_TENANT_ID, ROLE_MEMBER, Principal
+from modules.identity.principal import ROLE_MEMBER, Principal
 from modules.identity.repository import parse_roles
 
 
@@ -39,7 +39,7 @@ class OAuthRepository:
                 provider=profile.provider,
                 provider_user_id=profile.provider_user_id,
                 user_id=user_id,
-                tenant_id=DEFAULT_TENANT_ID,
+                tenant_id=f"user:{user_id}",
                 email=profile.email,
                 name=profile.name,
                 avatar_url=profile.avatar_url,
@@ -101,6 +101,11 @@ class OAuthRepository:
         await self._session.execute(
             delete(AuthSession).where(AuthSession.token_hash == hash_token(raw_token))
         )
+
+    async def has_any_account(self) -> bool:
+        """True once at least one OAuth user has logged in (disables dev open access)."""
+        stmt = select(OAuthAccount.id).limit(1)
+        return (await self._session.execute(stmt)).first() is not None
 
     async def account_for(self, user_id: str, tenant_id: str) -> OAuthAccount | None:
         return (

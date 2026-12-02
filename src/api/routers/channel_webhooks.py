@@ -1,4 +1,5 @@
 import json
+from collections.abc import Awaitable, Callable
 from secrets import compare_digest
 from typing import Annotated, Any, cast
 
@@ -26,12 +27,10 @@ from core.config.settings import Settings
 from modules.ai_runtime.pii import PIIScrubber
 from modules.ai_runtime.schemas import ChatTurnInput
 from modules.channels.adapters import (
+    deliver_channel_reply,
     parse_discord_interaction,
     parse_telegram_update,
     parse_whatsapp_webhook,
-    send_telegram_reply,
-    send_whatsapp_cloud_reply,
-    send_whatsapp_qr_reply,
 )
 from modules.channels.dedup import WebhookDeduplicator
 from modules.channels.models import ChannelConnector
@@ -53,35 +52,55 @@ _dedup = WebhookDeduplicator()
 _pii_scrubber = PIIScrubber()
 
 
-async def _load_connector_for_webhook(
-    connector_id: str,
-    request: Request,
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-) -> ChannelConnector:
-    try:
-        connector = await ChannelRepository(session).get_active(connector_id)
-    except ChannelNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+def _connector_loader(
+    expected_types: frozenset[str],
+) -> Callable[[str, Request, AsyncSession], Awaitable[ChannelConnector]]:
+    """Build a per-protocol connector loader so route confusion cannot skip auth."""
 
-    presented = (
-        request.headers.get("x-telegram-bot-api-secret-token")
-        or request.query_params.get("secret")
-        or ""
-    )
-    secret_ok = bool(connector.webhook_secret) and bool(presented)
-    if connector.channel_type != "discord" and not (
-        secret_ok and compare_digest(presented, connector.webhook_secret)
-    ):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid webhook secret.")
+    async def _load(
+        connector_id: str,
+        request: Request,
+        session: Annotated[AsyncSession, Depends(get_db_session)],
+    ) -> ChannelConnector:
+        try:
+            connector = await ChannelRepository(session).get_active(connector_id)
+        except ChannelNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-    principal = Principal(
-        user_id=channel_owner_id(connector.channel_type, "webhook"),
-        tenant_id=connector.tenant_id,
-        roles=frozenset({"member"}),
-    )
-    request.state.principal = principal
-    request.state.usage_recorder = UsageRecorder(get_session_factory(request), principal)
-    return connector
+        if connector.channel_type not in expected_types:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Channel connector not found for this protocol.",
+            )
+
+        presented = (
+            request.headers.get("x-telegram-bot-api-secret-token")
+            or request.query_params.get("secret")
+            or ""
+        )
+        secret_ok = bool(connector.webhook_secret) and bool(presented)
+        if connector.channel_type != "discord" and not (
+            secret_ok and compare_digest(presented, connector.webhook_secret)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="Invalid webhook secret."
+            )
+
+        principal = Principal(
+            user_id=channel_owner_id(connector.channel_type, "webhook"),
+            tenant_id=connector.tenant_id,
+            roles=frozenset({"member"}),
+        )
+        request.state.principal = principal
+        request.state.usage_recorder = UsageRecorder(get_session_factory(request), principal)
+        return connector
+
+    return _load
+
+
+_load_telegram_connector = _connector_loader(frozenset({"telegram"}))
+_load_whatsapp_connector = _connector_loader(frozenset({"whatsapp_cloud", "whatsapp_qr"}))
+_load_discord_connector = _connector_loader(frozenset({"discord"}))
 
 
 def _channel_config(connector: ChannelConnector, settings: Settings) -> dict[str, str]:
@@ -135,13 +154,10 @@ async def _run_turn_if_not_handed_over(
         return "Maaf, kuota layanan sedang penuh. Silakan coba lagi nanti."
 
     sanitized_text = _pii_scrubber.redact(text).sanitized
-    effective_msg = (
-        f"[Persona: {connector.system_prompt}]\n\n{sanitized_text}"
-        if connector.system_prompt
-        else sanitized_text
-    )
+    if connector.system_prompt:
+        request.state.system_prompt_override = connector.system_prompt
     turn_input = ChatTurnInput(
-        message=effective_msg,
+        message=sanitized_text,
         conversation_id=channel_session.conversation_id,
         document_ids=connector.knowledge_scope,
         enable_tools=False,
@@ -161,7 +177,7 @@ async def _run_turn_if_not_handed_over(
     return result.reply
 
 
-async def _process_telegram_bg(
+async def _process_channel_bg(
     request: Request,
     connector: ChannelConnector,
     cfg: dict[str, str],
@@ -169,44 +185,30 @@ async def _process_telegram_bg(
     reply_target_id: str,
     text: str,
     service_factory: ChatServiceFactory,
+    *,
+    allow_local: bool,
 ) -> None:
-    async with get_session_factory(request)() as bg_session:
-        reply = await _run_turn_if_not_handed_over(
-            bg_session, connector, external_user_id, text, service_factory, request=request
-        )
-        await bg_session.commit()
-    bot_token = cfg.get("bot_token", "")
-    if reply and bot_token:
-        http_client = cast(httpx.AsyncClient, request.app.state.http_client)
-        await send_telegram_reply(http_client, bot_token, reply_target_id, reply)
-
-
-async def _process_whatsapp_bg(
-    request: Request,
-    connector: ChannelConnector,
-    cfg: dict[str, str],
-    external_user_id: str,
-    reply_target_id: str,
-    text: str,
-    service_factory: ChatServiceFactory,
-) -> None:
-    async with get_session_factory(request)() as bg_session:
-        reply = await _run_turn_if_not_handed_over(
-            bg_session, connector, external_user_id, text, service_factory, request=request
-        )
-        await bg_session.commit()
+    try:
+        async with get_session_factory(request)() as bg_session:
+            reply = await _run_turn_if_not_handed_over(
+                bg_session, connector, external_user_id, text, service_factory, request=request
+            )
+            await bg_session.commit()
+    finally:
+        recorder = getattr(request.state, "usage_recorder", None)
+        if isinstance(recorder, UsageRecorder):
+            await recorder.flush()
     if not reply:
         return
     http_client = cast(httpx.AsyncClient, request.app.state.http_client)
-    if connector.channel_type == "whatsapp_qr":
-        if cfg.get("bridge_url"):
-            await send_whatsapp_qr_reply(
-                http_client, cfg["bridge_url"], cfg.get("api_key", ""), reply_target_id, reply
-            )
-    elif cfg.get("phone_number_id") and cfg.get("access_token"):
-        await send_whatsapp_cloud_reply(
-            http_client, cfg["phone_number_id"], cfg["access_token"], reply_target_id, reply
-        )
+    await deliver_channel_reply(
+        client=http_client,
+        channel_type=connector.channel_type,
+        config=cfg,
+        recipient=reply_target_id,
+        text=reply,
+        allow_local=allow_local,
+    )
 
 
 @router.post("/telegram/{connector_id}/webhook")
@@ -214,16 +216,17 @@ async def telegram_webhook(
     payload: dict[str, Any],
     request: Request,
     background_tasks: BackgroundTasks,
-    connector: Annotated[ChannelConnector, Depends(_load_connector_for_webhook)],
+    connector: Annotated[ChannelConnector, Depends(_load_telegram_connector)],
     settings: Annotated[Settings, Depends(get_settings)],
     service_factory: Annotated[ChatServiceFactory, Depends(get_chat_service_factory)],
 ) -> dict[str, bool]:
     inbound = parse_telegram_update(payload)
-    if inbound is None or not _dedup.mark_if_new(connector.id, inbound.external_event_id):
+    dedup = getattr(request.app.state, "webhook_dedup", _dedup)
+    if inbound is None or not dedup.mark_if_new(connector.id, inbound.external_event_id):
         return {"ok": True}
     cfg = _channel_config(connector, settings)
     background_tasks.add_task(
-        _process_telegram_bg,
+        _process_channel_bg,
         request,
         connector,
         cfg,
@@ -231,6 +234,7 @@ async def telegram_webhook(
         inbound.reply_target_id,
         inbound.text,
         service_factory,
+        allow_local=settings.gateway_allow_local_endpoints,
     )
     return {"ok": True}
 
@@ -247,8 +251,17 @@ async def whatsapp_verify(
         connector = await ChannelRepository(session).get_active(connector_id)
     except ChannelNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    expected = connector.config.get("verify_token", connector.webhook_secret)
-    if hub_mode == "subscribe" and compare_digest(hub_verify_token, expected):
+    if not connector.channel_type.startswith("whatsapp"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="WhatsApp connector not found."
+        )
+    expected = str(connector.config.get("verify_token") or connector.webhook_secret or "").strip()
+    if (
+        hub_mode == "subscribe"
+        and expected
+        and hub_verify_token
+        and compare_digest(hub_verify_token, expected)
+    ):
         return Response(content=hub_challenge, media_type="text/plain")
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Verification failed.")
 
@@ -257,7 +270,7 @@ async def whatsapp_verify(
 async def whatsapp_webhook(
     request: Request,
     background_tasks: BackgroundTasks,
-    connector: Annotated[ChannelConnector, Depends(_load_connector_for_webhook)],
+    connector: Annotated[ChannelConnector, Depends(_load_whatsapp_connector)],
     settings: Annotated[Settings, Depends(get_settings)],
     service_factory: Annotated[ChatServiceFactory, Depends(get_chat_service_factory)],
 ) -> dict[str, bool]:
@@ -270,10 +283,11 @@ async def whatsapp_webhook(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid Meta signature.")
 
     inbound = parse_whatsapp_webhook(cast(dict[str, Any], json.loads(raw_body)))
-    if inbound is None or not _dedup.mark_if_new(connector.id, inbound.external_event_id):
+    dedup = getattr(request.app.state, "webhook_dedup", _dedup)
+    if inbound is None or not dedup.mark_if_new(connector.id, inbound.external_event_id):
         return {"ok": True}
     background_tasks.add_task(
-        _process_whatsapp_bg,
+        _process_channel_bg,
         request,
         connector,
         cfg,
@@ -281,6 +295,7 @@ async def whatsapp_webhook(
         inbound.reply_target_id,
         inbound.text,
         service_factory,
+        allow_local=settings.gateway_allow_local_endpoints,
     )
     return {"ok": True}
 
@@ -288,7 +303,7 @@ async def whatsapp_webhook(
 @router.post("/discord/{connector_id}/webhook")
 async def discord_webhook(
     request: Request,
-    connector: Annotated[ChannelConnector, Depends(_load_connector_for_webhook)],
+    connector: Annotated[ChannelConnector, Depends(_load_discord_connector)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     settings: Annotated[Settings, Depends(get_settings)],
     service_factory: Annotated[ChatServiceFactory, Depends(get_chat_service_factory)],
@@ -311,7 +326,8 @@ async def discord_webhook(
         return {"type": 1}
 
     inbound = parse_discord_interaction(payload)
-    if inbound is None or not _dedup.mark_if_new(connector.id, inbound.external_event_id):
+    dedup = getattr(request.app.state, "webhook_dedup", _dedup)
+    if inbound is None or not dedup.mark_if_new(connector.id, inbound.external_event_id):
         return {"type": 4, "data": {"content": "Silakan kirim pesan teks."}}
 
     reply = await _run_turn_if_not_handed_over(

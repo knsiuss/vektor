@@ -82,7 +82,20 @@ class BudgetRepository:
         )
 
     async def ensure_within_budget(self) -> BudgetStatus:
-        """Return the status, raising when the tenant has spent its whole budget."""
+        """Return the status, raising when the tenant has spent its whole budget.
+
+        Checks whether a ceiling exists first so unlimited tenants skip the monthly
+        SUM(total_tokens) scan on every chat turn.
+        """
+        budget = await self._budget()
+        if budget is None:
+            return BudgetStatus(
+                month=month_start().date().isoformat(),
+                limit_tokens=None,
+                used_tokens=0,
+                ratio=0.0,
+                state="unlimited",
+            )
         status = await self.status()
         if status.state == "exhausted":
             raise BudgetExceededError(status)

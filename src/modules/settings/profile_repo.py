@@ -28,6 +28,11 @@ def legacy_profile_secret(settings: Settings) -> str:
     return "vektor-local"
 
 
+def _is_valid_header_key(value: str) -> bool:
+    """HTTP header credentials must be printable ASCII without control characters."""
+    return bool(value) and all(32 <= ord(ch) <= 126 for ch in value)
+
+
 def _legacy_reveal(protected: str, *, app_secret: str) -> str | None:
     """Open a value written by the retired repeating-keystream scheme."""
     if not app_secret:
@@ -35,9 +40,10 @@ def _legacy_reveal(protected: str, *, app_secret: str) -> str | None:
     mask = hashlib.sha256(app_secret.encode("utf-8")).digest()
     try:
         raw = base64.urlsafe_b64decode(protected.encode("ascii"))
-    except ValueError:
+        plain = bytes(b ^ m for b, m in zip(raw, cycle(mask))).decode("ascii")
+    except (ValueError, UnicodeDecodeError):
         return None
-    return bytes(b ^ m for b, m in zip(raw, cycle(mask))).decode("utf-8", "replace")
+    return plain if _is_valid_header_key(plain) else None
 
 
 class ProviderProfileIn(BaseModel):
@@ -148,12 +154,22 @@ class ProviderProfileRepository:
                 raise ProfileSecretUnavailableError(
                     "No deployment key is configured to open saved provider keys."
                 )
-            return decrypt_value(
-                sealed,
-                master_key=self._secret,
-                tenant_id=record.tenant_id,
-                key_id=f"profile:{record.id}",
-            )
+            try:
+                plain = decrypt_value(
+                    sealed,
+                    master_key=self._secret,
+                    tenant_id=record.tenant_id,
+                    key_id=f"profile:{record.id}",
+                )
+            except Exception as exc:
+                raise ProfileSecretUnavailableError(
+                    "Saved provider API key cannot be decrypted; re-save it in Settings."
+                ) from exc
+            if not _is_valid_header_key(plain):
+                raise ProfileSecretUnavailableError(
+                    "Saved provider API key is corrupted; re-save it in Settings."
+                )
+            return plain
         return _legacy_reveal(sealed, app_secret=self._legacy_secret)
 
     async def upgrade_legacy_secret(self, record: ProviderProfile) -> None:

@@ -1,5 +1,4 @@
 from datetime import UTC, datetime
-from fnmatch import fnmatch
 from hashlib import sha256
 from secrets import token_hex
 from urllib.parse import urlparse
@@ -32,7 +31,7 @@ def _extract_hostname(origin: str) -> str:
     cleaned = origin.strip()
     if "://" not in cleaned:
         cleaned = f"http://{cleaned}"
-    return (urlparse(cleaned).hostname or "").lower().strip()
+    return (urlparse(cleaned).hostname or "").lower().rstrip(".")
 
 
 def is_origin_allowed(origin: str | None, allowed_domains: list[str]) -> bool:
@@ -41,9 +40,7 @@ def is_origin_allowed(origin: str | None, allowed_domains: list[str]) -> bool:
     Fails closed: a widget with no domains configured answers nobody, so a forgotten
     setting cannot let any site spend the tenant's token budget.
     """
-    if not allowed_domains:
-        return False
-    if not origin:
+    if not allowed_domains or not origin:
         return False
 
     hostname = _extract_hostname(origin)
@@ -51,13 +48,17 @@ def is_origin_allowed(origin: str | None, allowed_domains: list[str]) -> bool:
         return False
 
     for pattern in allowed_domains:
-        normalized = pattern.lower().strip()
-        if not normalized:
+        raw = pattern.lower().strip()
+        if not raw:
             continue
-        if normalized == hostname:
-            return True
-        if normalized.startswith("*.") and fnmatch(hostname, normalized):
-            return True
+        if raw.startswith("*."):
+            base = _extract_hostname(raw[2:])
+            if base and hostname.endswith(f".{base}") and len(hostname) > len(base) + 1:
+                return True
+        else:
+            normalized = _extract_hostname(raw)
+            if normalized and normalized == hostname:
+                return True
     return False
 
 

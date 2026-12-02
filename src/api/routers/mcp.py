@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.dependencies import get_db_session, get_embedding_provider, get_principal
+from api.security import require_admin_role
 from modules.conversations.repository import ConversationRepository
 from modules.identity.principal import Principal
 from modules.knowledge.repository import KnowledgeRepository
@@ -68,10 +69,12 @@ async def call_mcp_tool(
     embeddings: Annotated[EmbeddingProvider, Depends(get_embedding_provider)],
 ) -> ToolExecutionRecord:
     """Execute an allowlisted tool on behalf of an interactive MCP App widget."""
+    if payload.allow_mutating:
+        require_admin_role(principal, action="Executing mutating tools via MCP")
     knowledge_repo = KnowledgeRepository(
         session=session, embedding_provider=embeddings, principal=principal
     )
-    conversation_repo = ConversationRepository(session=session)
+    conversation_repo = ConversationRepository(session=session, principal=principal)
     registry = build_default_tool_registry(
         conversation_repo=conversation_repo,
         knowledge_repo=knowledge_repo,

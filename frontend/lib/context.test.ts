@@ -36,5 +36,7 @@ describe("formatTokens", () => {
     expect(formatTokens(850)).toBe("850");
     expect(formatTokens(3500)).toBe("3.5k");
     expect(formatTokens(24000)).toBe("24k");
+    expect(formatTokens(1_048_576)).toBe("1M");
+    expect(formatTokens(2_000_000)).toBe("2M");
   });
 });

@@ -14,6 +14,7 @@ from modules.conversations.repository import ConversationRepository
 from modules.model_gateway.exceptions import (
     ProviderAuthenticationError,
     ProviderRateLimitError,
+    ProviderResponseError,
     ProviderTimeoutError,
 )
 from modules.model_gateway.schemas import ModelRequest, ModelResponse, StreamChunk, TokenUsage
@@ -71,9 +72,11 @@ async def _test_client(provider: _FakeProvider) -> AsyncIterator[httpx.AsyncClie
     def _override_chat_service(
         session: Annotated[AsyncSession, Depends(get_db_session)],
     ) -> ChatService:
+        from modules.identity.principal import DEV_PRINCIPAL
+
         return ChatService(
             provider=provider,
-            repository=ConversationRepository(session=session),
+            repository=ConversationRepository(session=session, principal=DEV_PRINCIPAL),
         )
 
     app.dependency_overrides[get_chat_service] = _override_chat_service
@@ -163,3 +166,41 @@ async def test_chat_endpoint_maps_timeout_to_504() -> None:
         response = await client.post("/api/v1/chat", json={"message": "Hi"})
 
     assert response.status_code == 504
+
+
+async def test_chat_endpoint_returns_400_when_the_model_is_rejected() -> None:
+    """A wrong model id is the caller's mistake, so it must not look like a provider outage."""
+    provider = _FakeProvider(
+        error=ProviderResponseError(
+            "Model 'liquid/lfm-3-1.7b:free' is not available on provider 'mistral'. "
+            "Pick a model this provider lists for the current API key.",
+            provider="mistral",
+            retryable=False,
+            status_code=404,
+            model="liquid/lfm-3-1.7b:free",
+        )
+    )
+    async with _test_client(provider) as client:
+        response = await client.post(
+            "/api/v1/chat",
+            json={"message": "Hi", "model": "liquid/lfm-3-1.7b:free"},
+        )
+
+    assert response.status_code == 400
+    assert "not available on provider 'mistral'" in response.json()["detail"]
+
+
+async def test_chat_endpoint_keeps_other_response_errors_as_502() -> None:
+    """Only a rejected model id gets the actionable 400; other upstream failures stay 502."""
+    provider = _FakeProvider(
+        error=ProviderResponseError(
+            "Upstream LLM returned HTTP 503.",
+            provider="fake-provider",
+            retryable=True,
+            status_code=503,
+        )
+    )
+    async with _test_client(provider) as client:
+        response = await client.post("/api/v1/chat", json={"message": "Hi"})
+
+    assert response.status_code == 502

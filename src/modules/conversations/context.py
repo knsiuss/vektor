@@ -26,7 +26,8 @@ def select_budgeted_history(
     if max_messages <= 0:
         return []
 
-    candidates = [item for item in history[-max_messages:] if item.role in REPLAYABLE_ROLES]
+    replayable = [item for item in history if item.role in REPLAYABLE_ROLES]
+    candidates = replayable[-max_messages:]
     selected: list[ConversationMessage] = []
     used_tokens = 0
 

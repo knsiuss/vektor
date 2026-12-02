@@ -152,7 +152,11 @@ class OpenAICompatibleProvider:
                 retryable=True,
             ) from exc
 
-        self._raise_for_status(response.status_code, _extract_error_detail(response))
+        self._raise_for_status(
+            response.status_code,
+            _extract_error_detail(response),
+            model=payload.get("model"),
+        )
 
         try:
             data = response.json()
@@ -193,6 +197,7 @@ class OpenAICompatibleProvider:
                         self._raise_for_status(
                             response.status_code,
                             _extract_error_detail(response),
+                            model=fallback_model,
                         )
                     async for chunk in self._iter_sse_lines(response, fallback_model):
                         yield chunk
@@ -206,6 +211,7 @@ class OpenAICompatibleProvider:
                         self._raise_for_status(
                             response.status_code,
                             _extract_error_detail(response),
+                            model=fallback_model,
                         )
                     async for chunk in self._iter_sse_lines(response, fallback_model):
                         yield chunk
@@ -327,7 +333,13 @@ class OpenAICompatibleProvider:
             )
         return deltas
 
-    def _raise_for_status(self, status_code: int, detail: str = "") -> None:
+    def _raise_for_status(
+        self,
+        status_code: int,
+        detail: str = "",
+        *,
+        model: str | None = None,
+    ) -> None:
         if status_code in (401, 403):
             raise ProviderAuthenticationError(
                 "Upstream LLM rejected authentication credentials.",
@@ -344,6 +356,17 @@ class OpenAICompatibleProvider:
                 provider=self._provider_name,
             )
         if status_code >= 400:
+            # Providers disagree on the wording ("Invalid model", "does not exist"), but a
+            # 400/404 that talks about a model always means the id is wrong for this endpoint.
+            if model and _rejects_model(status_code, detail):
+                raise ProviderResponseError(
+                    f"Model '{model}' is not available on provider '{self._provider_name}'. "
+                    "Pick a model this provider lists for the current API key.",
+                    provider=self._provider_name,
+                    retryable=False,
+                    status_code=status_code,
+                    model=model,
+                )
             msg = (
                 f"Upstream LLM returned HTTP {status_code}: {detail}"
                 if detail
@@ -353,6 +376,7 @@ class OpenAICompatibleProvider:
                 msg,
                 provider=self._provider_name,
                 retryable=status_code >= 500,
+                status_code=status_code,
             )
 
     def _parse_response(self, raw_data: dict[str, Any], fallback_model: str) -> ModelResponse:
@@ -432,6 +456,27 @@ class OpenAICompatibleProvider:
             args_str = raw_args if isinstance(raw_args, str) else json.dumps(raw_args or {})
             parsed.append(ModelToolCall(id=resolved_id, name=name, arguments=args_str))
         return parsed
+
+
+_MODEL_REJECTION_PHRASES = (
+    "does not exist",
+    "not exist",
+    "not found",
+    "invalid model",
+    "unknown model",
+    "no such model",
+    "not available",
+)
+
+
+def _rejects_model(status_code: int, detail: str) -> bool:
+    """True when a 4xx body says the requested model id is unusable on this endpoint."""
+    if status_code not in (400, 404):
+        return False
+    lowered = detail.lower()
+    return "model" in lowered and any(
+        phrase in lowered for phrase in _MODEL_REJECTION_PHRASES
+    )
 
 
 def _extract_error_detail(response: httpx.Response) -> str:

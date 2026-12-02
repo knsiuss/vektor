@@ -18,6 +18,7 @@ async def resolve_principal(
     session_token: str | None = None,
     legacy_keys: tuple[str, ...],
     allow_open: bool,
+    dev_bypass: bool = False,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> Principal | None:
     """Map a presented API key to a Principal, or None when the caller is not authenticated.
@@ -47,11 +48,15 @@ async def resolve_principal(
                 tenant_id=DEFAULT_TENANT_ID,
                 roles=frozenset({ROLE_MEMBER}),
             )
+    if dev_bypass and allow_open:
+        return DEV_PRINCIPAL
     if not legacy_keys and allow_open:
         # Open development access only while nothing is configured. Once a per-user
-        # key exists, an anonymous request must be rejected like anywhere else.
+        # key or OAuth account exists, anonymous requests must be rejected.
         async with session_factory() as session:
             if await ApiKeyRepository(session).has_any_active():
+                return None
+            if await OAuthRepository(session).has_any_account():
                 return None
         return DEV_PRINCIPAL
     return None

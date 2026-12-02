@@ -58,20 +58,21 @@ def test_streamed_deltas_never_carry_a_marker(lead, mark, tail) -> None:
 def test_probe_and_parser_agree_on_the_status(prefix, mark, suffix) -> None:
     raw = f"{prefix}{mark}{suffix}"
     _emitted, probe = _drive_probe(raw)
-    if "```" in raw:
-        return
     parsed = parse_assistant_output(raw).status
     # The probe reports the marker; the parser is allowed to downgrade a questionless
     # clarification to "unknown".
     assert probe.status == parsed or (probe.status == "clarify" and parsed == "unknown")
 
 
-@given(body=prose)
-def test_fenced_marker_is_inert_and_keeps_the_answer(body) -> None:
-    raw = f"Here is the runbook:\n\n```\n{body}<<status=unknown>>\n```\n"
+@given(body=prose, mark=marker)
+def test_fenced_marker_is_inert_for_both_parser_and_streaming_probe(body, mark) -> None:
+    raw = f"Here is the runbook:\n\n```\n{body}{mark}\n```\nDone."
     envelope = parse_assistant_output(raw)
+    emitted, probe = _drive_probe(raw)
     assert envelope.status == "answer"
+    assert probe.status == "answer"
     assert envelope.answer.startswith("Here is the runbook:")
+    assert "status=" not in emitted.lower()
 
 
 @settings(max_examples=40)

@@ -22,9 +22,12 @@ class ActionExecutorRegistry:
     def register(self, tool_name: str, handler: ActionHandler) -> None:
         self._handlers[tool_name] = handler
 
-    async def execute(self, approval: ActionApproval) -> dict[str, Any]:
+    async def execute(
+        self, approval: ActionApproval, *, preclaimed: bool = False
+    ) -> dict[str, Any]:
         """Execute an action strictly after it has been human-approved."""
-        validate_approval_transition(approval.status, "executed")
+        if not preclaimed or approval.status != "executed":
+            validate_approval_transition(approval.status, "executed")
         handler = self._handlers.get(approval.tool_name)
         if handler is None:
             raise ActionExecutionError(f"No executor registered for tool {approval.tool_name!r}.")

@@ -6,12 +6,16 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.dependencies import get_chat_service, get_db_session, get_principal
+from api.dependencies import get_chat_service, get_db_session, get_principal, require_budget
+from api.security import require_admin_role
 from modules.ai_runtime.schemas import ChatTurnInput
 from modules.ai_runtime.service import ChatService
+from modules.conversations.models import Conversation, ConversationMessage
 from modules.evals.models import EvalCase
 from modules.evals.runner import evaluate_reply, summarize_eval_results
 from modules.identity.principal import Principal
+from modules.usage.models import MessageFeedback
+from modules.usage.schemas import BudgetStatus
 
 router = APIRouter(prefix="/api/v1/evals", tags=["evals"])
 
@@ -59,6 +63,7 @@ async def create_eval_case(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: Annotated[Principal, Depends(get_principal)],
 ) -> EvalCaseOut:
+    require_admin_role(principal, action="Creating eval cases")
     row = EvalCase(
         tenant_id=principal.tenant_id,
         bot_id=payload.bot_id,
@@ -109,6 +114,7 @@ async def delete_eval_case(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: Annotated[Principal, Depends(get_principal)],
 ) -> None:
+    require_admin_role(principal, action="Deleting eval cases")
     stmt = select(EvalCase).where(
         EvalCase.id == case_id, EvalCase.tenant_id == principal.tenant_id
     )
@@ -125,7 +131,10 @@ async def run_eval_suite(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: Annotated[Principal, Depends(get_principal)],
     chat_service: Annotated[ChatService, Depends(get_chat_service)],
+    budget: Annotated[BudgetStatus, Depends(require_budget)],
 ) -> EvalRunOut:
+    del budget
+    require_admin_role(principal, action="Running eval suites")
     stmt = select(EvalCase).where(EvalCase.tenant_id == principal.tenant_id)
     if payload.bot_id:
         stmt = stmt.where(EvalCase.bot_id == payload.bot_id)
@@ -167,4 +176,73 @@ async def run_eval_suite(
             )
             for r in summary.results
         ],
+    )
+
+
+@router.post(
+    "/from-feedback/{feedback_id}",
+    response_model=EvalCaseOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_eval_from_feedback(
+    feedback_id: str,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    principal: Annotated[Principal, Depends(get_principal)],
+) -> EvalCaseOut:
+    require_admin_role(principal, action="Promoting feedback to eval case")
+    fb_stmt = select(MessageFeedback).where(
+        MessageFeedback.id == feedback_id,
+        MessageFeedback.tenant_id == principal.tenant_id,
+    )
+    feedback = (await session.execute(fb_stmt)).scalar_one_or_none()
+    if feedback is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Feedback not found.")
+
+    target_stmt = (
+        select(ConversationMessage)
+        .join(Conversation, Conversation.id == ConversationMessage.conversation_id)
+        .where(
+            ConversationMessage.id == feedback.message_id,
+            ConversationMessage.conversation_id == feedback.conversation_id,
+            Conversation.tenant_id == principal.tenant_id,
+        )
+    )
+    target_msg = (await session.execute(target_stmt)).scalar_one_or_none()
+    if target_msg is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Referenced message not found."
+        )
+
+    prompt_stmt = (
+        select(ConversationMessage)
+        .where(
+            ConversationMessage.conversation_id == feedback.conversation_id,
+            ConversationMessage.role == "user",
+            ConversationMessage.created_at <= target_msg.created_at,
+        )
+        .order_by(ConversationMessage.created_at.desc())
+        .limit(1)
+    )
+    user_msg = (await session.execute(prompt_stmt)).scalar_one_or_none()
+    question = (user_msg.content if user_msg else target_msg.content).strip()[:2000]
+    expected = (
+        [feedback.comment.strip()[:200]] if feedback.comment and feedback.comment.strip() else []
+    )
+    row = EvalCase(
+        tenant_id=principal.tenant_id,
+        bot_id=None,
+        question=question or "Regression prompt",
+        expected_facts=expected,
+        forbidden_claims=[],
+    )
+    session.add(row)
+    await session.flush()
+    await session.refresh(row)
+    return EvalCaseOut(
+        id=row.id,
+        bot_id=row.bot_id,
+        question=row.question,
+        expected_facts=row.expected_facts,
+        forbidden_claims=row.forbidden_claims,
+        created_at=row.created_at,
     )

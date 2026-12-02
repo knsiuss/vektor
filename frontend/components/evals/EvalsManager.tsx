@@ -39,8 +39,8 @@ export function EvalsManager() {
 
   const load = useCallback(async () => {
     const [cRes, aRes] = await Promise.all([
-      fetch("/api/v1/evals/cases"),
-      fetch("/api/v1/knowledge/audit"),
+      fetch("/api/backend/evals/cases"),
+      fetch("/api/backend/knowledge/audit"),
     ]);
     if (cRes.ok) setCases((await cRes.json()) as EvalCaseItem[]);
     if (aRes.ok) setAudit((await aRes.json()) as KnowledgeAudit);
@@ -53,7 +53,7 @@ export function EvalsManager() {
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
     if (!question.trim()) return;
-    const res = await fetch("/api/v1/evals/cases", {
+    const res = await fetch("/api/backend/evals/cases", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -71,14 +71,14 @@ export function EvalsManager() {
   }
 
   async function handleDelete(id: string) {
-    const res = await fetch(`/api/v1/evals/cases/${encodeURIComponent(id)}`, { method: "DELETE" });
+    const res = await fetch(`/api/backend/evals/cases/${encodeURIComponent(id)}`, { method: "DELETE" });
     if (res.ok) await load();
   }
 
   async function handleRun() {
     setRunning(true);
     try {
-      const res = await fetch("/api/v1/evals/run", {
+      const res = await fetch("/api/backend/evals/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),

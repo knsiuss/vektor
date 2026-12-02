@@ -86,8 +86,12 @@ async def _tool_client(provider: _ToolLoopProvider) -> AsyncIterator[httpx.Async
     def _override_chat(
         session: Annotated[AsyncSession, Depends(get_db_session)],
     ) -> ChatService:
-        conv_repo = ConversationRepository(session=session)
-        know_repo = KnowledgeRepository(session=session, embedding_provider=_DummyEmbeddings())
+        from modules.identity.principal import DEV_PRINCIPAL
+
+        conv_repo = ConversationRepository(session=session, principal=DEV_PRINCIPAL)
+        know_repo = KnowledgeRepository(
+            session=session, embedding_provider=_DummyEmbeddings(), principal=DEV_PRINCIPAL
+        )
         registry = build_default_tool_registry(
             conversation_repo=conv_repo,
             knowledge_repo=know_repo,

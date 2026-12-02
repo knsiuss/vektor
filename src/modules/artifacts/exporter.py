@@ -9,11 +9,22 @@ import json
 import re
 from typing import Any
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _safe_csv_cell(value: object) -> str:
+    """Neutralize spreadsheet formula injection in exported CSV cells."""
+    text = str(value)
+    if text and text[0] in _CSV_FORMULA_PREFIXES:
+        return f"'{text}"
+    return text
+
 
 def sanitize_filename(title: str, version: int, ext: str) -> str:
     """Return a safe download filename with no path traversal or special chars."""
     slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", title).strip("_") or "artifact"
-    return f"{slug[:64]}_v{version}.{ext}"
+    safe_ext = re.sub(r"[^a-zA-Z0-9]+", "", ext) or "bin"
+    return f"{slug[:64]}_v{version}.{safe_ext}"
 
 
 def export_artifact_ir(
@@ -38,11 +49,11 @@ def export_artifact_ir(
         columns = source.get("columns") or []
         rows = source.get("rows") or []
         if isinstance(columns, list) and columns:
-            writer.writerow([str(c) for c in columns])
+            writer.writerow([_safe_csv_cell(c) for c in columns])
         if isinstance(rows, list):
             for row in rows:
                 if isinstance(row, list):
-                    writer.writerow([str(cell) for cell in row])
+                    writer.writerow([_safe_csv_cell(cell) for cell in row])
         return buf.getvalue().encode("utf-8"), "text/csv; charset=utf-8", "csv"
 
     if normalized in ("md", "markdown"):

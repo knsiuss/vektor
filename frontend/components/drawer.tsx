@@ -3,39 +3,6 @@
 import type { ComponentPropsWithoutRef } from "react";
 import { useEffect, useId, useRef } from "react";
 
-import { IconButton, X } from "./icons";
-
-export function Drawer({ title, description, onClose, children }: {
-  title: string;
-  description: string;
-  onClose: () => void;
-  children: React.ReactNode;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const id = useId();
-
-  useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) return;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
-
-  return (
-    <dialog ref={ref} className="drawer" aria-labelledby={`${id}-title`} aria-describedby={`${id}-description`}
-      onCancel={(event) => { event.preventDefault(); onClose(); }}
-      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className="drawer-content">
-        <header className="drawer-header">
-          <div><p className="section-label">VEKTOR WORKSPACE</p><h2 id={`${id}-title`}>{title}</h2><p id={`${id}-description`}>{description}</p></div>
-          <IconButton label={`Close ${title}`} onClick={onClose}><X size={21} aria-hidden="true" /></IconButton>
-        </header>
-        <div className="drawer-body">{children}</div>
-      </div>
-    </dialog>
-  );
-}
-
 export function ConfirmDialog({ title, description, confirmLabel, onConfirm, onClose, busy = false }: {
   title: string;
   description: string;

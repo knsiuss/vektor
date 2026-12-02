@@ -228,15 +228,8 @@ class KnowledgeRetriever:
             return []
         reranker = build_reranker(self._settings)
         reranked = await reranker.rerank(query, candidates, top_k=top_k)
-        if hasattr(self._repo, "expand_parent_sections"):
-            expanded = await self._repo.expand_parent_sections(
-                reranked,
-                max_tokens=self._settings.retrieval_max_context_tokens,
-            )
-        else:
-            expanded = reranked
         return _prune_and_merge_chunks(
-            expanded,
+            reranked,
             relative_ratio=self._settings.retrieval_relative_score_ratio,
             max_tokens=self._settings.retrieval_max_context_tokens,
         )

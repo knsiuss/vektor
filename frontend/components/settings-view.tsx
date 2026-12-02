@@ -18,6 +18,7 @@ import {
 } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { FALLBACK_MODELS } from "@/lib/models";
+import { invalidateProviderCache } from "@/lib/provider-cache";
 import { ModelPicker } from "./model-picker";
 import { PromptTemplatesCard } from "./prompt-templates-card";
 import { ProviderProfilesCard } from "./provider-profiles-card";
@@ -191,6 +192,8 @@ export function SettingsView({
         }).catch(() => undefined);
         setProfileRefresh((n) => n + 1);
       }
+      // A new endpoint or profile invalidates every cached provider answer.
+      invalidateProviderCache();
       setDraft((current) => ({ ...current, apiKey: "" }));
       setSaved(true);
       await onSave(connection);

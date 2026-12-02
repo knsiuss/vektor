@@ -67,17 +67,34 @@ class PinnedTarget:
         return self.host if self.port == default else f"{self.host}:{self.port}"
 
 
-def is_public_ip(address: str) -> bool:
-    """True for a globally routable unicast address.
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
 
-    `is_global` covers loopback, RFC1918, link-local, CGNAT (100.64/10), reserved and
-    multicast in one check, which is why both old policies disagreed only where one of
-    them hand-listed the ranges.
+
+def is_public_ip(address: str) -> bool:
+    """True only for a globally routable unicast address.
+
+    Explicitly rejects multicast, NAT64-wrapped addresses, and IPv4-mapped IPv6
+    addresses in addition to loopback, RFC1918, link-local, CGNAT, and reserved ranges.
     """
     try:
-        return ipaddress.ip_address(address.split("%", 1)[0]).is_global
+        parsed = ipaddress.ip_address(address.split("%", 1)[0])
     except ValueError:
         return False
+    if isinstance(parsed, ipaddress.IPv6Address):
+        if parsed.ipv4_mapped is not None:
+            return is_public_ip(str(parsed.ipv4_mapped))
+        if parsed in _NAT64_WELL_KNOWN or parsed in _NAT64_LOCAL:
+            return False
+    return (
+        parsed.is_global
+        and not parsed.is_multicast
+        and not parsed.is_private
+        and not parsed.is_loopback
+        and not parsed.is_link_local
+        and not parsed.is_reserved
+        and not parsed.is_unspecified
+    )
 
 
 def _is_allowed_ip(address: str, *, allow_loopback: bool) -> bool:

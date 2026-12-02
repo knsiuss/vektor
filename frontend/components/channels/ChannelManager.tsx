@@ -57,7 +57,7 @@ export function ChannelManager() {
   const [setupMsg, setSetupMsg] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
-    const res = await fetch("/api/v1/channels");
+    const res = await fetch("/api/backend/channels");
     if (res.ok) setChannels((await res.json()) as ChannelItem[]);
   }, []);
 
@@ -70,7 +70,7 @@ export function ChannelManager() {
     if (!name.trim() || saving) return;
     setSaving(true);
     try {
-      const res = await fetch("/api/v1/channels", {
+      const res = await fetch("/api/backend/channels", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -92,7 +92,7 @@ export function ChannelManager() {
   }
 
   async function handleDelete(id: string) {
-    const res = await fetch(`/api/v1/channels/${encodeURIComponent(id)}`, { method: "DELETE" });
+    const res = await fetch(`/api/backend/channels/${encodeURIComponent(id)}`, { method: "DELETE" });
     if (res.ok) await load();
   }
 
@@ -100,7 +100,7 @@ export function ChannelManager() {
     const base = publicUrl.trim() || (typeof window !== "undefined" ? window.location.origin : "");
     if (!base) return;
     setSetupMsg((prev) => ({ ...prev, [id]: "Menghubungkan..." }));
-    const res = await fetch(`/api/v1/channels/${encodeURIComponent(id)}/telegram/setup`, {
+    const res = await fetch(`/api/backend/channels/${encodeURIComponent(id)}/telegram/setup`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ public_base_url: base }),

@@ -53,9 +53,11 @@ async def _test_client() -> AsyncIterator[httpx.AsyncClient]:
     def _override_chat(
         session: Annotated[AsyncSession, Depends(get_db_session)],
     ) -> ChatService:
+        from modules.identity.principal import DEV_PRINCIPAL
+
         return ChatService(
             provider=_StubProvider(),
-            repository=ConversationRepository(session=session),
+            repository=ConversationRepository(session=session, principal=DEV_PRINCIPAL),
         )
 
     app.dependency_overrides[get_chat_service] = _override_chat

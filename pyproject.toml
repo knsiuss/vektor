@@ -31,6 +31,7 @@ pgvector = ["pgvector>=0.3.6"]
 local-ml = ["sentence-transformers>=3.0", "torch>=2.2"]
 eval = ["ragas>=0.2", "datasets>=3.0"]
 tracing = ["langfuse>=2.50"]
+redis = ["redis>=5.0"]
 
 [dependency-groups]
 dev = [
@@ -61,4 +62,5 @@ packages = ["api", "core", "modules"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["src"]

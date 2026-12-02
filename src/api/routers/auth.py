@@ -82,6 +82,8 @@ def _session_secret(settings: Settings) -> str:
 @router.get("/providers")
 async def list_providers(settings: Annotated[Settings, Depends(get_settings)]) -> dict[str, bool]:
     """Tell the login screen which buttons to show."""
+    if settings.app_env == "development" and settings.dev_bypass_auth:
+        return {"google": False, "github": False}
     return {
         "google": bool(settings.oauth_google_client_id and settings.oauth_google_client_secret),
         "github": bool(settings.oauth_github_client_id and settings.oauth_github_client_secret),
@@ -218,3 +220,17 @@ def _same(left: str, right: str) -> bool:
     import hmac
 
     return hmac.compare_digest(left, right)
+
+
+me_router = APIRouter(prefix="/api/v1/me", tags=["identity"])
+
+
+@me_router.get("")
+async def get_me(principal: Annotated[Principal, Depends(get_principal)]) -> dict[str, object]:
+    """Return the identity, tenant and roles resolved from the presented credentials."""
+    return {
+        "user_id": principal.user_id,
+        "tenant_id": principal.tenant_id,
+        "roles": sorted(principal.roles),
+        "is_admin": principal.is_admin,
+    }

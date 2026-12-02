@@ -205,6 +205,9 @@ class LocalBGEReranker:
         return await asyncio.to_thread(_predict)
 
 
+_LOCAL_BGE_RERANKER_CACHE: dict[str, LocalBGEReranker] = {}
+
+
 def build_reranker(settings: Any) -> Reranker:
     """Construct the configured Stage-2 reranker from application Settings."""
     mode = getattr(settings, "retrieval_reranker", "heuristic")
@@ -219,5 +222,10 @@ def build_reranker(settings: Any) -> Reranker:
             model=model or "rerank-2-lite",
         )
     if mode == "local-bge":
-        return LocalBGEReranker(model=model or "BAAI/bge-reranker-v2-m3")
+        resolved = model or "BAAI/bge-reranker-v2-m3"
+        cached = _LOCAL_BGE_RERANKER_CACHE.get(resolved)
+        if cached is None:
+            cached = LocalBGEReranker(model=resolved)
+            _LOCAL_BGE_RERANKER_CACHE[resolved] = cached
+        return cached
     return HeuristicReranker()

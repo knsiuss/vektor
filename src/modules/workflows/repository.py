@@ -58,6 +58,8 @@ class WorkflowRepository:
         record = await self.get_workflow(workflow_id)
         if record is None:
             return False
+        if not self._principal.is_admin and record.owner_id != self._principal.user_id:
+            return False
         await self._session.delete(record)
         await self._session.flush()
         return True
@@ -71,6 +73,8 @@ class WorkflowRepository:
                 WorkflowRun.tenant_id == self._principal.tenant_id,
             )
         )
+        if not self._principal.is_admin:
+            stmt = stmt.where(WorkflowRun.triggered_by == self._principal.user_id)
         row = (await self._session.execute(stmt)).first()
         if row is None:
             return None
@@ -81,9 +85,10 @@ class WorkflowRepository:
             select(WorkflowRun, WorkflowDefinition.name)
             .join(WorkflowDefinition, WorkflowDefinition.id == WorkflowRun.workflow_id)
             .where(WorkflowRun.tenant_id == self._principal.tenant_id)
-            .order_by(WorkflowRun.started_at.desc())
-            .limit(limit)
         )
+        if not self._principal.is_admin:
+            stmt = stmt.where(WorkflowRun.triggered_by == self._principal.user_id)
+        stmt = stmt.order_by(WorkflowRun.started_at.desc()).limit(limit)
         rows = (await self._session.execute(stmt)).all()
         return [self.to_run_out(run, str(wf_name)) for run, wf_name in rows]
 

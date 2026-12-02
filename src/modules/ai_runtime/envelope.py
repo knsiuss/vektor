@@ -16,7 +16,16 @@ from pydantic import BaseModel, Field
 Status = Literal["answer", "clarify", "unknown"]
 
 STATUS_MARKER = re.compile(r"<<\s*status\s*=\s*([a-zA-Z]+)\s*>>", re.IGNORECASE)
+# Some models echo the marker with a missing or extra bracket (Mistral answered "=answer>>").
+# Only a marker-shaped prefix is dropped, so ordinary prose is never touched.
+_MALFORMED_MARKER = re.compile(
+    r"^\s*[=<]+\s*(?:status\s*[=:]\s*)?(answer|clarify|unknown)\s*>{1,2}[ \t]*\n?",
+    re.IGNORECASE,
+)
 _FENCE = re.compile(r"^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$", re.IGNORECASE)
+# A model sometimes appends the clarify JSON without the status marker (a Mistral reply
+# ended with {"question": ..., "options": [...]}). Match one object at the very end.
+_TRAILING_JSON = re.compile(r"(?:\A|\n)\s*(\{[\s\S]*\})\s*\Z")
 _FENCED_BLOCK = re.compile(r"```[\s\S]*?```")
 MAX_OPTIONS = 4
 
@@ -59,12 +68,20 @@ def parse_assistant_output(raw: str) -> AssistantEnvelope:
 
     working = text
     status = "answer"
+    explicit_status = False
     # A model quoting a marker inside a code fence (a runbook example, say) has not
     # changed the turn's status; only markers in prose count.
     match = STATUS_MARKER.search(_mask_fenced(working))
     if match:
         status = match.group(1).lower()
         working = working[match.end() :]
+        explicit_status = True
+    else:
+        malformed = _MALFORMED_MARKER.match(working)
+        if malformed:
+            status = malformed.group(1).lower()
+            working = working[malformed.end() :]
+            explicit_status = True
 
     body = strip_status_markers(working).strip()
     payload = _as_object(body)
@@ -75,7 +92,60 @@ def parse_assistant_output(raw: str) -> AssistantEnvelope:
             status = payload_status.lower()
         return _normalize(status, payload)
 
+    # An explicit answer/unknown marker wins. Otherwise a trailing clarify JSON is honoured,
+    # and a clarify marker may still need its options merged from that JSON.
+    if not explicit_status or status == "clarify":
+        split = _split_trailing_envelope(body)
+        if split is not None:
+            prose, payload = split
+            payload.setdefault("question", prose)
+            return _normalize("clarify", payload)
+
     return _normalize(status, {"answer": body})
+
+
+def _split_trailing_envelope(body: str) -> tuple[str, dict[str, object]] | None:
+    """Split prose from a clarify JSON block the model appended without a marker."""
+    match = _TRAILING_JSON.search(body)
+    if match is None:
+        return None
+    try:
+        payload = json.loads(match.group(1))
+    except ValueError:
+        payload = _salvage_clarify(match.group(1))
+    # Require a question key: an answer that merely ends with a JSON example must survive.
+    if not isinstance(payload, dict) or not (
+        "question" in payload or "clarifying_question" in payload
+    ):
+        return None
+    return body[: match.start()].strip(), payload
+
+
+_SALVAGE_QUESTION = re.compile(
+    r'"(?:question|clarifying_question)"\s*:\s*"(.*?)"\s*,\s*"options"\s*:',
+    re.DOTALL,
+)
+_SALVAGE_OPTIONS = re.compile(r'"options"\s*:\s*\[(.*?)\]', re.DOTALL)
+_SALVAGE_STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+
+def _salvage_clarify(blob: str) -> dict[str, object] | None:
+    """Recover a clarify payload whose string values contain unescaped quotes.
+
+    Models routinely write ``"question": "Maksud "naik sepeda" ini?"``, which is invalid
+    JSON. The question is whatever sits between the key and the options key, so it can be
+    recovered without guessing at every quote.
+    """
+    question = _SALVAGE_QUESTION.search(blob)
+    if question is None:
+        return None
+    payload: dict[str, object] = {"question": question.group(1).replace('\\"', '"')}
+    options = _SALVAGE_OPTIONS.search(blob)
+    if options is not None:
+        payload["options"] = [
+            value.replace('\\"', '"') for value in _SALVAGE_STRING.findall(options.group(1))
+        ]
+    return payload
 
 
 def _mask_fenced(text: str) -> str:

@@ -130,8 +130,8 @@ async def _fetch_google(
     base_url: str,
     api_key: str | None,
 ) -> list[ModelOption]:
-    params = {"key": api_key} if api_key else None
-    data = await _get_json(client, f"{base_url}/models", params=params)
+    headers = {"x-goog-api-key": api_key} if api_key else None
+    data = await _get_json(client, f"{base_url}/models", headers=headers)
     entries = data.get("models") if isinstance(data, dict) else None
     if not isinstance(entries, list):
         raise ProviderCatalogError("Provider returned an unexpected model list.")

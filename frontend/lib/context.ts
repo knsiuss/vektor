@@ -16,9 +16,12 @@ export function contextLevel(percent: number): ContextLevel {
   return "low";
 }
 
-/** Compact token label: 850 -> "850", 3500 -> "3.5k". */
+/** Compact token label: 850 -> "850", 3500 -> "3.5k", 1048576 -> "1M". */
 export function formatTokens(value: number): string {
   if (value < 1000) return String(value);
+  if (value >= 1_000_000) {
+    return `${Number((value / 1_000_000).toFixed(1))}M`;
+  }
   const thousands = value / 1000;
   return `${thousands >= 10 ? Math.round(thousands) : thousands.toFixed(1)}k`;
 }

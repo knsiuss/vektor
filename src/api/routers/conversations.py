@@ -8,6 +8,7 @@ from api.dependencies import (
     get_db_session,
     get_principal,
     get_settings,
+    require_budget,
 )
 from core.config.settings import Settings
 from modules.conversations.compaction import ConversationCompactor
@@ -16,6 +17,7 @@ from modules.conversations.repository import ConversationNotFoundError, Conversa
 from modules.conversations.schemas import ConversationDetail, ConversationSummary
 from modules.identity.principal import Principal
 from modules.model_gateway.exceptions import ModelGatewayError
+from modules.usage.schemas import BudgetStatus
 
 router = APIRouter(prefix="/api/v1/conversations", tags=["conversations"])
 
@@ -62,9 +64,11 @@ async def get_conversation(
 async def compact_conversation(
     conversation_id: str,
     compactor: Annotated[ConversationCompactor, Depends(get_conversation_compactor)],
+    budget: Annotated[BudgetStatus, Depends(require_budget)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ConversationDetail:
     """Summarize older turns into one message so the next prompt carries less history."""
+    del budget
     try:
         conversation = await compactor.compact(conversation_id)
     except ConversationNotFoundError as exc:

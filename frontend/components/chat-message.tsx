@@ -8,10 +8,11 @@ import remarkMath from "remark-math";
 import SyntaxHighlighter from "react-syntax-highlighter";
 import { atomOneDark } from "react-syntax-highlighter/dist/esm/styles/hljs";
 
+import { sourceBadgeCount } from "@/lib/sources";
 import type { Citation, Connection, GroundingReport, ToolCall } from "@/lib/types";
-import { formatDate } from "@/lib/format";
 
 import { Brain, Check, ChevronDown, CircleAlert, Copy, FileText, LoaderCircle, Settings2, ShieldAlert, ThumbsDown, ThumbsUp, VektorLogo } from "./icons";
+import { InlineApprovalCard } from "./inline-approval-card";
 import { McpAppFrame } from "./mcp-app-frame";
 
 function CodeBlock({ language, value }: { language?: string; value: string }) {
@@ -113,6 +114,43 @@ function MermaidDiagram({ value }: { value: string }) {
   );
 }
 
+function SvgPreview({ value }: { value: string }) {
+  const [showCode, setShowCode] = useState(false);
+  const [copied, setCopied] = useState(false);
+  // An <img> data URL never executes scripts baked into the SVG, unlike innerHTML.
+  const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(value)}`;
+
+  async function copy() {
+    await navigator.clipboard.writeText(value);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2000);
+  }
+
+  return (
+    <div className="mermaid-card svg-card">
+      <div className="code-toolbar">
+        <span>svg</span>
+        <div className="mermaid-actions">
+          <button type="button" onClick={() => setShowCode((current) => !current)}>
+            {showCode ? "Preview" : "Code"}
+          </button>
+          <button type="button" onClick={copy} aria-label={copied ? "Code copied" : "Copy SVG"}>
+            {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+            {copied ? "Copied" : "Copy"}
+          </button>
+        </div>
+      </div>
+      {showCode ? (
+        <pre className="mermaid-source">{value}</pre>
+      ) : (
+        <div className="svg-canvas">
+          <img src={src} alt="Rendered SVG output" />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function preprocessMarkdown(raw: string): string {
   // Normalize \[...\] and \(...\) outside fenced code blocks so remark-math renders them.
   const segments = raw.split(/(```[\s\S]*?```)/g);
@@ -145,84 +183,6 @@ function ToolTrace({ tool }: { tool: ToolCall }) {
   );
 }
 
-function CitationRow({ citation, index }: { citation: Citation; index: number }) {
-  const isWeb = citation.kind === "web" && Boolean(citation.url);
-  let host = "";
-  if (isWeb) {
-    try {
-      host = new URL(citation.url as string).hostname.replace(/^www\./, "");
-    } catch {
-      host = citation.url ?? "";
-    }
-  }
-  return (
-    <details className="citation">
-      <summary>
-        <span className="citation-index">[{index}]</span>
-        <FileText size={15} aria-hidden="true" />
-        {isWeb ? (
-          <a href={citation.url as string} target="_blank" rel="noreferrer">{citation.document_title}</a>
-        ) : (
-          <span>{citation.document_title}</span>
-        )}
-        {isWeb ? (
-          <span className="match-score web-source">{host}{citation.retrieved_at ? ` \u00b7 ${formatDate(citation.retrieved_at)}` : ""}</span>
-        ) : (
-          <span className="match-score">{Math.round(citation.score * 100)}% match</span>
-        )}
-      </summary>
-      <div className="citation-content">
-        <p>{citation.content}</p>
-        <span>{isWeb ? "Fetched page" : `Chunk ${citation.chunk_index + 1}`}</span>
-      </div>
-    </details>
-  );
-}
-
-function CitationList({ citations, grounding }: { citations: Citation[]; grounding?: GroundingReport | null }) {
-  const [showUncited, setShowUncited] = useState(false);
-
-  const hasCitedSubset = Boolean(grounding && grounding.cited_indices.length > 0);
-  const citedSet = new Set(grounding?.cited_indices ?? []);
-
-  const primaryCitations = hasCitedSubset
-    ? citations.map((citation, idx) => ({ citation, index: idx + 1 })).filter(({ index }) => citedSet.has(index))
-    : citations.map((citation, idx) => ({ citation, index: idx + 1 }));
-
-  const uncitedCitations = hasCitedSubset
-    ? citations.map((citation, idx) => ({ citation, index: idx + 1 })).filter(({ index }) => !citedSet.has(index))
-    : [];
-
-  return (
-    <div className="citations">
-      <div className="citations-header">
-        <p className="citations-title">
-          {hasCitedSubset ? `Cited sources (${primaryCitations.length})` : "Retrieved sources"}
-        </p>
-        {uncitedCitations.length > 0 && (
-          <button type="button" className="text-button" onClick={() => setShowUncited((value) => !value)}>
-            {showUncited ? "Hide uncited excerpts" : `Show ${uncitedCitations.length} uncited retrieved excerpt${uncitedCitations.length === 1 ? "" : "s"}`}
-          </button>
-        )}
-      </div>
-      {primaryCitations.length > 0 && (
-        <div className="citation-list">
-          {primaryCitations.map(({ citation, index }) => (
-            <CitationRow key={`${citation.document_id}-${citation.chunk_index}`} citation={citation} index={index} />
-          ))}
-        </div>
-      )}
-      {showUncited && uncitedCitations.length > 0 && (
-        <div className="citation-list uncited-list">
-          {uncitedCitations.map(({ citation, index }) => (
-            <CitationRow key={`${citation.document_id}-${citation.chunk_index}`} citation={citation} index={index} />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 function ReasoningTrace({ reasoning, streaming = false }: { reasoning: string; streaming?: boolean }) {
   return (
     <details className="reasoning-trace" open={streaming}>
@@ -238,10 +198,9 @@ function ReasoningTrace({ reasoning, streaming = false }: { reasoning: string; s
 }
 
 function GroundingWarnings({ grounding }: { grounding: GroundingReport }) {
-  const hasWarnings =
-    grounding.invalid_citations.length > 0 ||
-    grounding.ungrounded_tokens.length > 0;
-  if (!hasWarnings) return null;
+  // "No citations" and ungrounded words are normal for general answers and code; only a
+  // citation that points at nothing is a real problem worth interrupting the reader for.
+  if (grounding.invalid_citations.length === 0) return null;
 
   return (
     <div className="grounding-banner" role="status">
@@ -249,18 +208,10 @@ function GroundingWarnings({ grounding }: { grounding: GroundingReport }) {
       <div>
         <strong>Grounding verification notice</strong>
         <ul>
-          {grounding.has_context_without_citations && (
-            <li>Retrieved documents were provided, but this answer contains no inline <code>[n]</code> citations.</li>
-          )}
-          {grounding.invalid_citations.length > 0 && (
-            <li>Invalid citation index referenced: {grounding.invalid_citations.map((idx) => `[${idx}]`).join(", ")}.</li>
-          )}
-          {grounding.ungrounded_tokens.length > 0 && (
-            <li>
-              Not found in retrieved documents or tool outputs:{" "}
-              {grounding.ungrounded_tokens.map((tok) => <code key={tok}>{tok}</code>)}
-            </li>
-          )}
+          <li>
+            Invalid citation index referenced:{" "}
+            {grounding.invalid_citations.map((idx) => `[${idx}]`).join(", ")}.
+          </li>
         </ul>
       </div>
     </div>
@@ -286,6 +237,7 @@ export function MessageContent({ content }: { content: string }) {
           const language = /language-([\w-]+)/.exec(className || "")?.[1]?.toLowerCase();
           const value = String(children).replace(/\n$/, "");
           if (language === "mermaid") return <MermaidDiagram value={value} />;
+          if (language === "svg") return <SvgPreview value={value} />;
           if (language || value.includes("\n")) return <CodeBlock language={language} value={value} />;
           return <code className={className} {...props}>{children}</code>;
         },
@@ -308,6 +260,7 @@ export function ChatMessage({
   onWidgetMessage,
   onWidgetState,
   onChooseOption,
+  onShowSources,
 }: {
   message: {
     id: string;
@@ -335,6 +288,8 @@ export function ChatMessage({
   onWidgetState?: (callId: string, state: unknown) => void;
   /** Clarification options are sent as the next user message. */
   onChooseOption?: (text: string) => void;
+  /** Open the sources panel for this answer. */
+  onShowSources?: (messageId: string) => void;
 }) {
   const [rating, setRating] = useState<"up" | "down" | null>(null);
 
@@ -393,6 +348,8 @@ function formatArguments(args: Record<string, unknown> | undefined): string {
 }
 
   const blockedTools = streaming ? [] : (message.toolCalls as ToolCall[] | undefined)?.filter((tool) => tool.status === "blocked") ?? [];
+  const inlineApprovals = connection ? blockedTools.filter((tool) => Boolean(tool.approval_id)) : [];
+  const legacyBlocked = blockedTools.filter((tool) => !connection || !tool.approval_id);
   const chooseRating = (next: "up" | "down") => {
     setRating(next);
     onFeedback?.(message.id, next);
@@ -426,14 +383,22 @@ function formatArguments(args: Record<string, unknown> | undefined): string {
                 onWidgetState={onWidgetState}
               />
             ))}
-        {blockedTools.length > 0 && (
+        {connection &&
+          inlineApprovals.map((tool) => (
+            <InlineApprovalCard
+              key={`approval-${tool.call_id}`}
+              tool={tool}
+              connection={connection}
+            />
+          ))}
+        {legacyBlocked.length > 0 && (
           <div className="approval-banner" role="alert">
             <ShieldAlert size={21} aria-hidden="true" />
             <div>
-              <strong>{blockedTools.map((tool) => tool.tool_name).join(", ")} requires approval</strong>
+              <strong>{legacyBlocked.map((tool) => tool.tool_name).join(", ")} requires approval</strong>
               <p>This tool can change your infrastructure. Approving repeats this instruction and allows every mutating tool in the new turn.</p>
               <ul className="approval-preview">
-                {blockedTools.map((tool) => (
+                {legacyBlocked.map((tool) => (
                   <li key={tool.call_id}>
                     <code>{tool.tool_name}</code>
                     <pre>{formatArguments(tool.arguments)}</pre>
@@ -453,9 +418,21 @@ function formatArguments(args: Record<string, unknown> | undefined): string {
         {!streaming && message.grounding && <GroundingWarnings grounding={message.grounding} />}
         {message.reasoning ? <ReasoningTrace reasoning={message.reasoning} streaming={streaming} /> : null}
         <div className={streaming ? "markdown is-streaming" : "markdown"}><MessageContent content={message.content} /></div>
-        {message.citations && (message.citations as Citation[]).length > 0 && (
-          <CitationList citations={message.citations as Citation[]} grounding={message.grounding} />
-        )}
+        {!streaming && (message.citations as Citation[] | undefined)?.length ? (
+          <button
+            type="button"
+            className="sources-trigger"
+            onClick={() => onShowSources?.(message.id)}
+          >
+            <FileText size={15} aria-hidden="true" />
+            Sources
+            {sourceBadgeCount(message.citations as Citation[], message.grounding) > 0 ? (
+              <span className="sources-trigger-count">
+                {sourceBadgeCount(message.citations as Citation[], message.grounding)}
+              </span>
+            ) : null}
+          </button>
+        ) : null}
         {onFeedback && !streaming && (
           <div className="feedback-row" aria-label="Response feedback">
             <button

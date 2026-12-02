@@ -117,8 +117,12 @@ async def test_an_empty_corpus_never_calls_the_embedding_provider() -> None:
 
     try:
         async with factory() as session:
+            from modules.identity.principal import DEV_PRINCIPAL
+
             embeddings = _CountingEmbeddings()
-            repository = KnowledgeRepository(session=session, embedding_provider=embeddings)
+            repository = KnowledgeRepository(
+                session=session, embedding_provider=embeddings, principal=DEV_PRINCIPAL
+            )
             assert await repository.hybrid_search(query="runbook failover", top_k=3) == []
             assert embeddings.calls == 0
     finally:

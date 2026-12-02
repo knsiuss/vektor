@@ -114,7 +114,10 @@ async function request<T>(path: string, connection: Connection, options: Options
       throw new ApiError(`No response after ${Math.round(timeoutMs / 1000)}s. Raise the request timeout in Connection Settings.`, 0);
     }
     if (error instanceof DOMException && error.name === "AbortError") throw error;
-    throw new ApiError("Could not reach the frontend server. Try again.", 0);
+    throw new ApiError(
+      "Lost the connection to the app server. Check that `npm run dev` is still running, then try again.",
+      0,
+    );
   }
 
   if (!response.ok) throw await failureFrom(response);
@@ -141,12 +144,6 @@ export async function api<T>(path: string, connection: Connection, options: Opti
     }
   }
   throw lastError ?? new ApiError("The request failed.", 0);
-}
-
-export function sendChat(connection: Connection, request: ChatRequest, signal?: AbortSignal) {
-  // Model calls routinely take longer than ordinary reads, so never go below 60 seconds.
-  const timeoutMs = Math.max(connection.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS, 60) * 1000;
-  return api<ChatResponse>("chat", connection, { method: "POST", body: request, signal, timeoutMs });
 }
 
 /** Summarize older turns into one message; slow because it calls the provider. */

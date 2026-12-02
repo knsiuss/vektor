@@ -14,24 +14,19 @@ from api.middleware import request_context_middleware
 from api.routers import (
     admin,
     approvals,
-    artifact_evidence,
     artifacts,
-    channel_analytics,
     channel_webhooks,
     channels,
     chat,
     conversations,
     evals,
-    gateway,
     inbox,
-    inbox_live,
-    inbox_promote,
     keys,
     knowledge,
-    knowledge_audit,
     mcp,
-    me,
+    mcp_servers,
     memory,
+    orgs,
     prompts,
     providers,
     public_chat,
@@ -43,7 +38,6 @@ from api.routers import (
     auth as auth_router,
 )
 from api.security import (
-    SlidingWindowRateLimiter,
     build_rate_limited_response,
     build_unauthorized_response,
     extract_presented_api_key,
@@ -51,14 +45,18 @@ from api.security import (
 from api.security_headers import security_headers_middleware
 from core.config.settings import Settings, get_settings
 from core.database import create_engine, create_session_factory, init_db
+from core.redis_store import build_rate_limiter, build_ttl_store
 from modules.approvals import models as _approvals_models  # noqa: F401
 from modules.billing import models as _billing_models  # noqa: F401
 from modules.channels import models as _channels_models  # noqa: F401
+from modules.channels.dedup import WebhookDeduplicator
 from modules.conversations import models as _conversation_models  # noqa: F401
 from modules.evals import models as _evals_models  # noqa: F401
 from modules.identity import models as _identity_models  # noqa: F401
+from modules.identity import org_models as _org_models  # noqa: F401
 from modules.knowledge import models as _knowledge_models  # noqa: F401
 from modules.llm_gateway import models as _gateway_models  # noqa: F401
+from modules.mcp_client import models as _mcp_client_models  # noqa: F401
 from modules.settings import models as _settings_models  # noqa: F401
 from modules.settings import profile_models as _profile_models  # noqa: F401
 from modules.usage import models as _usage_models  # noqa: F401
@@ -134,14 +132,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     resolved_settings = settings or get_settings()
     valid_api_keys = resolved_settings.parsed_api_keys()
     # Unauthenticated access is only ever permitted in local development, and never when
-    # Supabase auth is configured: otherwise every browser silently becomes the dev user.
-    supabase_auth_enabled = bool(
-        resolved_settings.supabase_url or resolved_settings.supabase_jwt_secret
+    # Supabase auth or OAuth providers are configured.
+    auth_configured = bool(
+        resolved_settings.supabase_url
+        or resolved_settings.supabase_jwt_secret
+        or resolved_settings.oauth_google_client_id
+        or resolved_settings.oauth_github_client_id
     )
-    allow_open_access = (
-        resolved_settings.app_env == "development" and not supabase_auth_enabled
+    allow_open_access = resolved_settings.app_env == "development" and (
+        resolved_settings.dev_bypass_auth or not auth_configured
     )
-    limiter = SlidingWindowRateLimiter(max_requests=resolved_settings.rate_limit_per_minute)
+    dev_bypass = resolved_settings.app_env == "development" and resolved_settings.dev_bypass_auth
+    limiter = build_rate_limiter(resolved_settings)
 
     application = FastAPI(
         title=resolved_settings.app_name,
@@ -154,6 +156,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     application.state.settings = resolved_settings
+    application.state.webhook_dedup = WebhookDeduplicator(store=build_ttl_store(resolved_settings))
 
     @application.middleware("http")
     async def security_and_rate_limit_middleware(
@@ -209,7 +212,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         bearer_jwt = extract_bearer_jwt(request)
         if bearer_jwt is not None:
-            principal = verify_supabase_jwt(
+            principal = await asyncio.to_thread(
+                verify_supabase_jwt,
                 bearer_jwt,
                 secret=(
                     resolved_settings.supabase_jwt_secret.get_secret_value()
@@ -225,6 +229,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 session_token=request.cookies.get("vektor_session"),
                 legacy_keys=valid_api_keys,
                 allow_open=allow_open_access,
+                dev_bypass=dev_bypass,
                 session_factory=application.state.session_factory,
             )
         if principal is None:
@@ -259,32 +264,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     application.include_router(auth_router.router)
+    application.include_router(auth_router.me_router)
     application.include_router(prompts.router)
     application.include_router(chat.router)
     application.include_router(conversations.router)
-    application.include_router(knowledge_audit.router)
     application.include_router(knowledge.router)
     application.include_router(usage.router)
-    application.include_router(me.router)
     application.include_router(memory.router)
     application.include_router(admin.router)
     application.include_router(artifacts.router)
-    application.include_router(artifact_evidence.router)
     application.include_router(providers.router)
     application.include_router(workflows.router)
     application.include_router(mcp.router)
-    application.include_router(gateway.router)
     application.include_router(keys.router)
     application.include_router(widgets.router)
     application.include_router(public_chat.router)
-    application.include_router(channel_analytics.router)
     application.include_router(channels.router)
     application.include_router(channel_webhooks.router)
     application.include_router(inbox.router)
-    application.include_router(inbox_live.router)
-    application.include_router(inbox_promote.router)
     application.include_router(evals.router)
     application.include_router(approvals.router)
+    application.include_router(orgs.router)
+    application.include_router(mcp_servers.router)
 
     @application.get("/health", tags=["system"])
     async def health_check() -> dict[str, str]:

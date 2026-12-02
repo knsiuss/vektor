@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.dependencies import get_db_session, get_principal
+from api.security import require_admin_role
 from modules.identity.principal import Principal
 from modules.widgets.models import ChatWidget
 from modules.widgets.repository import WidgetNotFoundError, WidgetRepository
@@ -35,6 +36,7 @@ async def create_widget(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: Annotated[Principal, Depends(get_principal)],
 ) -> WidgetResponse:
+    require_admin_role(principal, action="Creating public chat widgets")
     widget = await WidgetRepository(session).create(principal.tenant_id, payload)
     return _to_response(widget)
 
@@ -55,6 +57,7 @@ async def update_widget(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: Annotated[Principal, Depends(get_principal)],
 ) -> WidgetResponse:
+    require_admin_role(principal, action="Updating public chat widgets")
     try:
         widget = await WidgetRepository(session).update(widget_id, principal.tenant_id, payload)
     except WidgetNotFoundError as exc:
@@ -68,6 +71,7 @@ async def delete_widget(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: Annotated[Principal, Depends(get_principal)],
 ) -> None:
+    require_admin_role(principal, action="Deleting public chat widgets")
     try:
         await WidgetRepository(session).delete(widget_id, principal.tenant_id)
     except WidgetNotFoundError as exc:

@@ -4,24 +4,6 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
 
-const GUEST_PROMPT_KEY = "vektor_guest_prompts";
-export const MAX_GUEST_PROMPTS = 5;
-
-export function getGuestPromptCount(): number {
-  if (typeof window === "undefined") return 0;
-  const raw = window.localStorage.getItem(GUEST_PROMPT_KEY);
-  const parsed = Number.parseInt(raw ?? "0", 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-}
-
-export function incrementGuestPromptCount(): number {
-  const next = getGuestPromptCount() + 1;
-  if (typeof window !== "undefined") {
-    window.localStorage.setItem(GUEST_PROMPT_KEY, String(next));
-  }
-  return next;
-}
-
 export function AuthGuard({ children }: { children: ReactNode }) {
   const router = useRouter();
   // A build-time flag can be baked into a deployed bundle; only honour it in development.

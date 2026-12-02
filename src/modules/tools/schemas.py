@@ -39,3 +39,4 @@ class ToolExecutionRecord(BaseModel):
     status: Literal["success", "blocked", "error"]
     output: str
     ui_resource_uri: str | None = None
+    approval_id: str | None = None

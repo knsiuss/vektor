@@ -30,6 +30,9 @@ class KnowledgeDocument(Base):
         default=utc_now,
     )
     source_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    doc_type: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    service: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    environment: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     last_synced_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -98,3 +101,27 @@ class KnowledgeChunk(Base):
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
 
     document: Mapped[KnowledgeDocument] = relationship(back_populates="chunks")
+
+
+class IngestionJob(Base):
+    """Background ingestion job tracking extraction, chunking, and embedding status."""
+
+    __tablename__ = "ingestion_jobs"
+    __table_args__ = (Index("ix_ingestion_jobs_tenant_status", "tenant_id", "status"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    document_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("knowledge_documents.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending")
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )

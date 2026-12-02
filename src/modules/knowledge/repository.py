@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from core.config.settings import get_settings
-from modules.identity.principal import DEV_PRINCIPAL, Principal
+from modules.identity.principal import Principal
 from modules.knowledge import scoring
 from modules.knowledge.chunker import chunk_text, semantic_chunk_text
 from modules.knowledge.models import DocumentGrant, KnowledgeChunk, KnowledgeDocument
@@ -19,8 +19,17 @@ from modules.model_gateway.embeddings import EmbeddingProvider
 class DuplicateDocumentError(Exception):
     """Raised when a document with identical content already exists."""
 
-    def __init__(self, existing_id: str, title: str) -> None:
-        super().__init__(f"Document '{title}' already exists with id '{existing_id}'.")
+    def __init__(
+        self,
+        existing_id: str,
+        title: str,
+        *,
+        redact_metadata: bool = False,
+    ) -> None:
+        if redact_metadata:
+            super().__init__("A document with identical content already exists in this workspace.")
+        else:
+            super().__init__(f"Document '{title}' already exists with id '{existing_id}'.")
         self.existing_id = existing_id
 
 
@@ -39,13 +48,11 @@ class KnowledgeRepository:
         self,
         session: AsyncSession,
         embedding_provider: EmbeddingProvider,
-        principal: Principal | None = None,
+        principal: Principal,
     ) -> None:
-        # A missing principal still scopes to the local development tenant; it never
-        # means "no scoping", so a forgotten call site cannot expose every document.
         self._session = session
         self._embeddings = embedding_provider
-        self._principal = principal or DEV_PRINCIPAL
+        self._principal = principal
 
     def _visible_filter(self) -> ColumnElement[bool]:
         """Documents the caller may read: own, tenant-wide, or explicitly granted."""
@@ -81,6 +88,9 @@ class KnowledgeRepository:
         source: str = "manual",
         visibility: str = "private",
         source_url: str | None = None,
+        doc_type: str | None = None,
+        service: str | None = None,
+        environment: str | None = None,
     ) -> DocumentSummary:
         """Chunk, embed, and persist a document with per-tenant SHA-256 deduplication."""
         clean_title = title.strip()[:255] or "Untitled Document"
@@ -90,7 +100,14 @@ class KnowledgeRepository:
 
         existing = await self._find_by_hash(content_hash)
         if existing is not None:
-            raise DuplicateDocumentError(existing_id=existing.id, title=existing.title)
+            is_hidden_private = (
+                existing.visibility == "private" and existing.owner_id != principal.user_id
+            )
+            raise DuplicateDocumentError(
+                existing_id=existing.id,
+                title=existing.title,
+                redact_metadata=is_hidden_private,
+            )
 
         if get_settings().knowledge_chunking_strategy == "semantic":
             segments = await semantic_chunk_text(
@@ -111,6 +128,9 @@ class KnowledgeRepository:
             owner_id=principal.user_id,
             visibility=visibility,
             source_url=source_url,
+            doc_type=doc_type.strip()[:64] if doc_type and doc_type.strip() else None,
+            service=service.strip()[:64] if service and service.strip() else None,
+            environment=environment.strip()[:64] if environment and environment.strip() else None,
             last_synced_at=datetime.now(UTC),
             chunks=[],
         )
@@ -140,6 +160,9 @@ class KnowledgeRepository:
             owner_id=document.owner_id,
             visibility=document.visibility,
             source_url=document.source_url,
+            doc_type=document.doc_type,
+            service=document.service,
+            environment=document.environment,
             last_synced_at=document.last_synced_at,
             is_stale=False,
         )
@@ -175,6 +198,9 @@ class KnowledgeRepository:
                 owner_id=doc.owner_id,
                 visibility=doc.visibility,
                 source_url=doc.source_url,
+                doc_type=doc.doc_type,
+                service=doc.service,
+                environment=doc.environment,
                 last_synced_at=doc.last_synced_at,
                 is_stale=self._is_stale(doc),
             )
@@ -313,19 +339,15 @@ class KnowledgeRepository:
         environment: str | None = None,
         doc_type: str | None = None,
     ) -> list[RetrievedChunk]:
-        """Rank chunks using a weighted blend of cosine similarity and lexical overlap.
-
-        The service/environment/doc_type filters are accepted for callers that pass
-        retrieval hints, but documents carry no metadata columns yet, so they do not
-        narrow the result set today.
-        """
-        _ = (service, environment, doc_type)
+        """Rank chunks using a weighted blend of cosine similarity and lexical overlap."""
         clean_query = query.strip()
         if not clean_query:
             return []
-        # An empty corpus is common (a tenant that has uploaded nothing yet). Checking it
-        # with one indexed query keeps a whole embedding round trip off the turn.
-        if not await self._has_visible_chunks(document_ids):
+        if document_ids is not None and len(document_ids) == 0:
+            return []
+        if not await self._has_visible_chunks(
+            document_ids, doc_type=doc_type, service=service, environment=environment
+        ):
             return []
 
         query_vector = await self._embed_query(clean_query)
@@ -336,6 +358,9 @@ class KnowledgeRepository:
                 top_k=top_k,
                 min_score=min_score,
                 document_ids=document_ids,
+                doc_type=doc_type,
+                service=service,
+                environment=environment,
             )
 
         stmt = (
@@ -354,8 +379,14 @@ class KnowledgeRepository:
             )
             .where(self._visible_filter())
         )
-        if document_ids:
+        if document_ids is not None:
             stmt = stmt.where(KnowledgeChunk.document_id.in_(list(document_ids)))
+        if doc_type:
+            stmt = stmt.where(KnowledgeDocument.doc_type == doc_type)
+        if service:
+            stmt = stmt.where(KnowledgeDocument.service == service)
+        if environment:
+            stmt = stmt.where(KnowledgeDocument.environment == environment)
 
         rows = (await self._session.execute(stmt)).all()
         if not rows:
@@ -399,20 +430,40 @@ class KnowledgeRepository:
         scored.sort(key=lambda item: item.score, reverse=True)
         return scored[:top_k]
 
-    async def _has_visible_chunks(self, document_ids: Sequence[str] | None) -> bool:
+    async def list_visible_documents_for_audit(self) -> list[KnowledgeDocument]:
+        """Return only documents readable by the caller, preventing private metadata leaks."""
+        stmt = select(KnowledgeDocument).where(self._visible_filter())
+        return list((await self._session.execute(stmt)).scalars().all())
+
+    async def _has_visible_chunks(
+        self,
+        document_ids: Sequence[str] | None,
+        *,
+        doc_type: str | None = None,
+        service: str | None = None,
+        environment: str | None = None,
+    ) -> bool:
         """True when at least one readable chunk exists, without loading any of them."""
+        if document_ids is not None and len(document_ids) == 0:
+            return False
         stmt = (
             select(KnowledgeChunk.id)
             .join(KnowledgeDocument, KnowledgeDocument.id == KnowledgeChunk.document_id)
             .where(self._visible_filter())
             .limit(1)
         )
-        if document_ids:
+        if document_ids is not None:
             stmt = stmt.where(KnowledgeChunk.document_id.in_(list(document_ids)))
+        if doc_type:
+            stmt = stmt.where(KnowledgeDocument.doc_type == doc_type)
+        if service:
+            stmt = stmt.where(KnowledgeDocument.service == service)
+        if environment:
+            stmt = stmt.where(KnowledgeDocument.environment == environment)
         return (await self._session.execute(stmt)).first() is not None
 
     async def _find_by_hash(self, content_hash: str) -> KnowledgeDocument | None:
-        """Dedupe within the tenant: identical content is allowed in another tenant."""
+        """Dedupe within the tenant; caller hides title/id when existing doc is private."""
         stmt = select(KnowledgeDocument).where(
             KnowledgeDocument.content_hash == content_hash,
             KnowledgeDocument.tenant_id == self._principal.tenant_id,
@@ -437,6 +488,9 @@ class KnowledgeRepository:
             owner_id=document.owner_id,
             visibility=document.visibility,
             source_url=document.source_url,
+            doc_type=document.doc_type,
+            service=document.service,
+            environment=document.environment,
             last_synced_at=document.last_synced_at,
             is_stale=self._is_stale(document),
         )
@@ -454,17 +508,22 @@ class KnowledgeRepository:
         return vectors[0]
 
     async def _sync_pgvectors(self, document_id: str, vectors: list[list[float]]) -> None:
+        if not vectors:
+            return
         stmt = text(
             "UPDATE knowledge_chunks "
             "SET embedding_vec = CAST(:vec AS vector) "
             "WHERE document_id = :doc_id AND chunk_index = :idx"
         )
-        for idx, vector in enumerate(vectors):
-            vec_literal = "[" + ",".join(f"{v:.8f}" for v in vector) + "]"
-            await self._session.execute(
-                stmt,
-                {"vec": vec_literal, "doc_id": document_id, "idx": idx},
-            )
+        rows = [
+            {
+                "vec": "[" + ",".join(f"{v:.8f}" for v in vector) + "]",
+                "doc_id": document_id,
+                "idx": idx,
+            }
+            for idx, vector in enumerate(vectors)
+        ]
+        await self._session.execute(stmt, rows)
 
     async def _postgres_hybrid_search(
         self,
@@ -474,10 +533,23 @@ class KnowledgeRepository:
         top_k: int,
         min_score: float,
         document_ids: Sequence[str] | None,
+        doc_type: str | None = None,
+        service: str | None = None,
+        environment: str | None = None,
     ) -> list[RetrievedChunk]:
+        if document_ids is not None and len(document_ids) == 0:
+            return []
         vec_literal = "[" + ",".join(f"{v:.8f}" for v in query_vector) + "]"
         dims = len(query_vector)
-        doc_filter = "AND c.document_id IN :doc_ids" if document_ids else ""
+        doc_filter = "AND c.document_id IN :doc_ids" if document_ids is not None else ""
+        meta_parts: list[str] = []
+        if doc_type:
+            meta_parts.append("AND d.doc_type = :doc_type")
+        if service:
+            meta_parts.append("AND d.service = :service")
+        if environment:
+            meta_parts.append("AND d.environment = :environment")
+        meta_filter = " ".join(meta_parts)
         scope_filter = (
             "AND d.tenant_id = :tenant_id "
             "AND (d.owner_id = :user_id OR d.visibility = 'tenant' "
@@ -485,26 +557,44 @@ class KnowledgeRepository:
             "SELECT 1 FROM document_grants g "
             "WHERE g.document_id = d.id AND g.grantee_id = :user_id)))"
         )
+        ann_limit = max(top_k * 10, 50)
         sql = text(
             f"""
-            WITH scored AS (
+            WITH candidates AS (
                 SELECT
                     c.document_id,
                     d.title AS document_title,
                     c.chunk_index,
                     c.content,
+                    c.embedding_vec,
+                    c.search_tsv
+                FROM knowledge_chunks c
+                JOIN knowledge_documents d ON d.id = c.document_id
+                WHERE 1=1 {scope_filter} {doc_filter} {meta_filter}
+                ORDER BY
                     CASE
                         WHEN c.embedding_vec IS NOT NULL AND vector_dims(c.embedding_vec) = :dims
-                        THEN GREATEST(0.0, 1.0 - (c.embedding_vec <=> CAST(:q_vec AS vector)))
+                        THEN c.embedding_vec <=> CAST(:q_vec AS vector)
+                        ELSE 2.0
+                    END ASC
+                LIMIT :ann_limit
+            ),
+            scored AS (
+                SELECT
+                    document_id,
+                    document_title,
+                    chunk_index,
+                    content,
+                    CASE
+                        WHEN embedding_vec IS NOT NULL AND vector_dims(embedding_vec) = :dims
+                        THEN GREATEST(0.0, 1.0 - (embedding_vec <=> CAST(:q_vec AS vector)))
                         ELSE 0.0
                     END AS semantic_score,
                     LEAST(
                         1.0,
-                        COALESCE(ts_rank_cd(c.search_tsv, plainto_tsquery('simple', :query)), 0.0)
+                        COALESCE(ts_rank_cd(search_tsv, plainto_tsquery('simple', :query)), 0.0)
                     ) AS lexical_score
-                FROM knowledge_chunks c
-                JOIN knowledge_documents d ON d.id = c.document_id
-                WHERE 1=1 {scope_filter} {doc_filter}
+                FROM candidates
             )
             SELECT
                 document_id,
@@ -528,12 +618,19 @@ class KnowledgeRepository:
             "lex_w": scoring.LEXICAL_WEIGHT,
             "min_score": min_score,
             "top_k": top_k,
+            "ann_limit": ann_limit,
             "tenant_id": self._principal.tenant_id,
             "user_id": self._principal.user_id,
         }
-        if document_ids:
+        if document_ids is not None:
             sql = sql.bindparams(bindparam("doc_ids", expanding=True))
             params["doc_ids"] = list(document_ids)
+        if doc_type:
+            params["doc_type"] = doc_type
+        if service:
+            params["service"] = service
+        if environment:
+            params["environment"] = environment
 
         rows = (await self._session.execute(sql, params)).mappings().all()
         return [

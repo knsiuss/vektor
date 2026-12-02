@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { api } from "@/lib/api";
+import { invalidateProviderCache, loadProfiles } from "@/lib/provider-cache";
 import type { Connection, ProviderName, ProviderProfile } from "@/lib/types";
 
 import { LoaderCircle, Plus, Trash2 } from "./icons";
@@ -25,8 +26,7 @@ export function ProviderProfilesCard({
 
   const refresh = useCallback(async () => {
     try {
-      const list = await api<ProviderProfile[]>("providers/profiles", connection);
-      setProfiles(list);
+      setProfiles(await loadProfiles(connection, { force: true }));
     } catch {
       setProfiles([]);
     }
@@ -56,6 +56,7 @@ export function ProviderProfilesCard({
       setLabel("");
       setApiKey("");
       setBaseUrl("");
+      invalidateProviderCache();
       await refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save API profile.");
@@ -68,6 +69,7 @@ export function ProviderProfilesCard({
     setBusy(true);
     try {
       await api<void>(`providers/profiles/${id}`, connection, { method: "DELETE" });
+      invalidateProviderCache();
       await refresh();
     } finally {
       setBusy(false);

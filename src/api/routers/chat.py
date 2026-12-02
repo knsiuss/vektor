@@ -3,6 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.dependencies import (
@@ -11,12 +12,15 @@ from api.dependencies import (
     get_chat_service_factory,
     get_db_session,
     get_principal,
+    get_selected_model,
     get_session_factory,
+    get_settings,
     get_usage_recorder,
     require_budget,
 )
 from api.security import require_admin_role
 from api.streaming import stream_events
+from core.config.settings import Settings
 from modules.ai_runtime.schemas import ChatTurnInput, ChatTurnResult
 from modules.ai_runtime.service import ChatService
 from modules.conversations.repository import ConversationNotFoundError, ConversationRepository
@@ -26,8 +30,10 @@ from modules.model_gateway.exceptions import (
     ModelGatewayError,
     ProviderAuthenticationError,
     ProviderRateLimitError,
+    ProviderResponseError,
     ProviderTimeoutError,
 )
+from modules.settings.profile_models import ProviderProfile
 from modules.usage.recorder import UsageRecorder
 from modules.usage.repository import UsageEventRepository
 from modules.usage.schemas import BudgetStatus, FeedbackInput, FeedbackResponse
@@ -45,14 +51,56 @@ def _guard_mutating_tools(payload: ChatTurnInput, principal: Principal) -> None:
         require_admin_role(principal, action="Enabling mutating tools")
 
 
+async def _resolve_effective_model(
+    payload: ChatTurnInput,
+    session: AsyncSession,
+    principal: Principal,
+    selected_model: str | None,
+    settings: Settings,
+) -> str | None:
+    """Resolve the model that will actually be sent upstream, including profile defaults."""
+    if payload.model:
+        return payload.model
+    if payload.provider_profile_id:
+        stmt = select(ProviderProfile.model).where(
+            ProviderProfile.id == payload.provider_profile_id,
+            ProviderProfile.tenant_id == principal.tenant_id,
+            ProviderProfile.user_id == principal.user_id,
+        )
+        profile_model = (await session.execute(stmt)).scalar_one_or_none()
+        if profile_model:
+            return profile_model
+    else:
+        stmt = (
+            select(ProviderProfile.model)
+            .where(
+                ProviderProfile.tenant_id == principal.tenant_id,
+                ProviderProfile.user_id == principal.user_id,
+                ProviderProfile.is_default.is_(True),
+            )
+            .limit(1)
+        )
+        default_profile_model = (await session.execute(stmt)).scalar_one_or_none()
+        if default_profile_model:
+            return default_profile_model
+    return selected_model or settings.llm_default_model
+
+
 async def _enforce_model_policy(
     payload: ChatTurnInput,
     session: AsyncSession,
     principal: Principal,
+    selected_model: str | None,
+    settings: Settings,
 ) -> None:
-    """Refuse a model outside the tenant allowlist before any tokens are billed."""
+    """Refuse any effective model outside the tenant allowlist before tokens are billed."""
     allowed = await allowed_models(session, principal.tenant_id)
-    if not is_model_allowed(payload.model, allowed):
+    if not allowed:
+        return
+    effective = await _resolve_effective_model(
+        payload, session, principal, selected_model, settings
+    )
+    if not is_model_allowed(effective, allowed):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="The requested model is not allowed by tenant policy.",
@@ -66,11 +114,13 @@ async def create_chat_turn(
     budget: Annotated[BudgetStatus, Depends(require_budget)],
     principal: Annotated[Principal, Depends(get_principal)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
+    selected_model: Annotated[str | None, Depends(get_selected_model)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> ChatTurnResult:
     """Execute a single or multi-turn conversational request."""
     del budget  # The dependency only exists to reject exhausted tenants.
     _guard_mutating_tools(payload, principal)
-    await _enforce_model_policy(payload, session, principal)
+    await _enforce_model_policy(payload, session, principal, selected_model, settings)
     try:
         return await chat_service.execute_turn(payload)
     except ConversationNotFoundError as exc:
@@ -93,6 +143,17 @@ async def create_chat_turn(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
             detail="LLM provider request timed out.",
         ) from exc
+    except ProviderResponseError as exc:
+        # A wrong model id is the caller's choice, not a provider outage.
+        if exc.model and exc.status_code in (400, 404):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Upstream LLM provider failed to fulfill the request.",
+        ) from exc
     except ModelGatewayError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -109,6 +170,8 @@ async def stream_chat_turn(
     budget: Annotated[BudgetStatus, Depends(require_budget)],
     principal: Annotated[Principal, Depends(get_principal)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
+    selected_model: Annotated[str | None, Depends(get_selected_model)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> StreamingResponse:
     """Stream conversational chunks over Server-Sent Events and persist the turn.
 
@@ -116,8 +179,9 @@ async def stream_chat_turn(
     closed by the time the response body is produced. If the reader disconnects (Stop), the
     answer text sent so far is saved with a "stopped" marker.
     """
+    del budget
     _guard_mutating_tools(payload, principal)
-    await _enforce_model_policy(payload, session, principal)
+    await _enforce_model_policy(payload, session, principal, selected_model, settings)
 
     async def _events() -> AsyncIterator[str]:
         async with get_session_factory(request)() as session:

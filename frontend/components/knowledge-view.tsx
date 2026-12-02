@@ -8,6 +8,7 @@ import type { Citation, Connection, KnowledgeDocument } from "@/lib/types";
 
 import { ACCEPTED_FILE_TYPES, validateDocument } from "./composer";
 import { ConfirmDialog } from "./drawer";
+import { KnowledgeSharingModal } from "./knowledge-sharing-modal";
 import {
   BookOpen,
   Check,
@@ -51,6 +52,7 @@ export function KnowledgeView({
   const [filter, setFilter] = useState("");
   const [menuId, setMenuId] = useState<string | null>(null);
   const [target, setTarget] = useState<KnowledgeDocument | null>(null);
+  const [sharingDoc, setSharingDoc] = useState<KnowledgeDocument | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [notice, setNotice] = useState("");
   const [query, setQuery] = useState("");
@@ -301,6 +303,9 @@ export function KnowledgeView({
                             <button className="icon-button" aria-label={`Actions for ${doc.title}`} aria-haspopup="menu" aria-expanded={menuId === doc.id} onClick={(event) => { event.stopPropagation(); setMenuId(menuId === doc.id ? null : doc.id); }}><MoreVertical size={18} aria-hidden="true" /></button>
                             {menuId === doc.id && (
                               <div className="v-menu" role="menu">
+                                <button role="menuitem" onClick={() => { setMenuId(null); setSharingDoc(doc); }}>
+                                  Share ({doc.visibility ?? "private"})
+                                </button>
                                 <button role="menuitem" onClick={() => void reindex(doc)}><RefreshCw size={15} aria-hidden="true" /> Re-index document</button>
                                 <button role="menuitem" className="danger" onClick={() => setTarget(doc)}><Trash2 size={15} aria-hidden="true" /> Delete document</button>
                               </div>
@@ -327,6 +332,14 @@ export function KnowledgeView({
           busy={deleting}
           onConfirm={() => void remove()}
           onClose={() => setTarget(null)}
+        />
+      )}
+      {sharingDoc && (
+        <KnowledgeSharingModal
+          doc={sharingDoc}
+          connection={connection}
+          onUpdated={onRefresh}
+          onClose={() => setSharingDoc(null)}
         />
       )}
     </section>

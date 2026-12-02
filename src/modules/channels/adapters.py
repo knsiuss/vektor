@@ -1,8 +1,14 @@
+import asyncio
+import re
 from typing import Any
 
 import httpx
 
+from core.netguard import validate as validate_netguard
 from modules.channels.schemas import InboundMessage
+
+_SAFE_TELEGRAM_TOKEN = re.compile(r"^[0-9]{5,20}:[A-Za-z0-9_-]{20,128}$")
+_SAFE_PHONE_NUMBER_ID = re.compile(r"^[0-9]{4,32}$")
 
 
 def parse_telegram_update(payload: dict[str, Any]) -> InboundMessage | None:
@@ -105,8 +111,16 @@ async def send_telegram_reply(
     chat_id: str,
     text: str,
 ) -> None:
-    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-    await client.post(url, json={"chat_id": chat_id, "text": text[:4096]}, timeout=15.0)
+    clean = bot_token.strip()
+    if "/" in clean or "?" in clean or "#" in clean or ".." in clean or not clean:
+        raise ValueError("Invalid Telegram bot token format.")
+    url = f"https://api.telegram.org/bot{clean}/sendMessage"
+    await client.post(
+        url,
+        json={"chat_id": chat_id, "text": text[:4096]},
+        timeout=15.0,
+        follow_redirects=False,
+    )
 
 
 async def send_whatsapp_cloud_reply(
@@ -116,12 +130,16 @@ async def send_whatsapp_cloud_reply(
     to: str,
     text: str,
 ) -> None:
-    url = f"https://graph.facebook.com/v21.0/{phone_number_id}/messages"
+    clean_id = phone_number_id.strip()
+    if not _SAFE_PHONE_NUMBER_ID.match(clean_id):
+        raise ValueError("Invalid WhatsApp phone_number_id.")
+    url = f"https://graph.facebook.com/v21.0/{clean_id}/messages"
     await client.post(
         url,
         headers={"Authorization": f"Bearer {access_token}"},
         json={"messaging_product": "whatsapp", "to": to, "text": {"body": text[:4096]}},
         timeout=15.0,
+        follow_redirects=False,
     )
 
 
@@ -131,12 +149,59 @@ async def send_whatsapp_qr_reply(
     api_key: str,
     chat_id: str,
     text: str,
+    *,
+    allow_local: bool = False,
 ) -> None:
-    url = f"{bridge_url.rstrip('/')}/api/sendText"
-    headers = {"X-Api-Key": api_key} if api_key else {}
+    target = await asyncio.to_thread(
+        validate_netguard,
+        f"{bridge_url.rstrip('/')}/api/sendText",
+        ports=None,
+        allow_loopback=allow_local,
+    )
+    headers = {"Host": target.host_header()}
+    if api_key:
+        headers["X-Api-Key"] = api_key
+    extensions = {"sni_hostname": target.host} if target.scheme == "https" else None
     await client.post(
-        url,
+        target.connect_url(),
         headers=headers,
         json={"chatId": chat_id, "text": text[:4096], "session": "default"},
         timeout=15.0,
+        follow_redirects=False,
+        extensions=extensions,
     )
+
+
+async def deliver_channel_reply(
+    *,
+    client: httpx.AsyncClient,
+    channel_type: str,
+    config: dict[str, str],
+    recipient: str,
+    text: str,
+    allow_local: bool = False,
+) -> None:
+    """Dispatch an outbound reply to Telegram or WhatsApp with SSRF and path checks."""
+    if channel_type == "telegram" and config.get("bot_token"):
+        await send_telegram_reply(client, config["bot_token"], recipient, text)
+    elif channel_type == "whatsapp_qr" and config.get("bridge_url"):
+        await send_whatsapp_qr_reply(
+            client,
+            config["bridge_url"],
+            config.get("api_key", ""),
+            recipient,
+            text,
+            allow_local=allow_local,
+        )
+    elif (
+        channel_type == "whatsapp_cloud"
+        and config.get("phone_number_id")
+        and config.get("access_token")
+    ):
+        await send_whatsapp_cloud_reply(
+            client,
+            config["phone_number_id"],
+            config["access_token"],
+            recipient,
+            text,
+        )

@@ -11,12 +11,16 @@ interface HtmlAppViewerProps {
 const STRICT_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:;";
 
-function injectCsp(html: string): string {
+export function injectCsp(html: string): string {
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${STRICT_CSP}">`;
-  if (/<head[^>]*>/i.test(html)) {
-    return html.replace(/<head[^>]*>/i, (match) => `${match}${cspMeta}`);
+  // Strip HTML comments before finding <head> so `<!-- <head> -->` cannot trap the CSP meta tag.
+  const stripped = html.replace(/<!--[\s\S]*?-->/g, "");
+  const headMatch = /<head(?:\s[^>]*)?>/i.exec(stripped);
+  if (headMatch) {
+    const idx = headMatch.index + headMatch[0].length;
+    return `${stripped.slice(0, idx)}${cspMeta}${stripped.slice(idx)}`;
   }
-  return `<!DOCTYPE html><html><head>${cspMeta}</head><body>${html}</body></html>`;
+  return `<!DOCTYPE html><html><head>${cspMeta}</head><body>${stripped}</body></html>`;
 }
 
 export function HtmlAppViewer({ html, title, onHeightChange }: HtmlAppViewerProps) {

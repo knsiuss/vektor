@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.dependencies import get_db_session, get_principal
+from api.turn_context import invalidate_turn_context
 from modules.identity.principal import Principal
 from modules.prompts.defaults import AVAILABLE, TemplateSpec, default_content
 from modules.prompts.repository import PromptRepository
@@ -73,6 +74,7 @@ async def update_prompt(
     """Store a user-specific version of the template."""
     spec = _spec(key)
     await repo.upsert(spec.key, payload.content.strip())
+    invalidate_turn_context(tenant_id=repo._tenant_id, user_id=repo._user_id)
     return PromptOut(
         key=spec.key,
         label=spec.label,
@@ -88,4 +90,5 @@ async def reset_prompt(key: str, repo: Annotated[PromptRepository, Depends(_repo
     """Drop the override so the shipped default applies again."""
     spec = _spec(key)
     await repo.reset(spec.key)
+    invalidate_turn_context(tenant_id=repo._tenant_id, user_id=repo._user_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

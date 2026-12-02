@@ -166,3 +166,57 @@ async def test_generate_rejects_malformed_provider_payload() -> None:
             await provider.generate(_sample_request())
 
     assert exc_info.value.retryable is False
+
+
+@pytest.mark.parametrize(
+    ("status_code", "upstream_detail"),
+    [
+        (400, {"message": "Invalid model: liquid/lfm-3-1.7b:free"}),
+        (
+            404,
+            {
+                "error": {
+                    "message": "The model `x/y` does not exist or you do not have access to it.",
+                }
+            },
+        ),
+    ],
+)
+async def test_generate_flags_a_rejected_model_id(
+    status_code: int,
+    upstream_detail: dict[str, object],
+) -> None:
+    """A wrong model id must surface as a non-retryable, actionable provider error."""
+    transport = httpx.MockTransport(
+        lambda _req: httpx.Response(status_code=status_code, json=upstream_detail)
+    )
+
+    async with httpx.AsyncClient(transport=transport) as client:
+        provider = OpenAICompatibleProvider(
+            api_key=SecretStr("sk-valid"),
+            provider_name="mistral",
+            client=client,
+        )
+        with pytest.raises(ProviderResponseError) as exc_info:
+            await provider.generate(_sample_request(model="liquid/lfm-3-1.7b:free"))
+
+    error = exc_info.value
+    assert error.retryable is False
+    assert error.status_code == status_code
+    assert error.model == "liquid/lfm-3-1.7b:free"
+    assert "not available on provider 'mistral'" in str(error)
+
+
+async def test_generate_keeps_a_non_model_400_as_a_response_error() -> None:
+    """A 400 that is not about the model must not be reported as a model problem."""
+    transport = httpx.MockTransport(
+        lambda _req: httpx.Response(status_code=400, json={"message": "messages: too long"})
+    )
+
+    async with httpx.AsyncClient(transport=transport) as client:
+        provider = OpenAICompatibleProvider(api_key=SecretStr("sk-valid"), client=client)
+        with pytest.raises(ProviderResponseError) as exc_info:
+            await provider.generate(_sample_request(model="gpt-4o-mini"))
+
+    assert exc_info.value.model is None
+    assert "Upstream LLM returned HTTP 400" in str(exc_info.value)

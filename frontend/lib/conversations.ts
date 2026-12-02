@@ -1,7 +1,12 @@
 import type { Conversation, ConversationDetail, Message } from "./types";
 
 export function mapMessages(detail: ConversationDetail): Message[] {
-  return detail.messages.map((message) => ({ ...message }));
+  return detail.messages.map((message) => ({
+    ...message,
+    citations: message.citations ?? message.citations_json ?? undefined,
+    toolCalls: message.toolCalls ?? message.tool_calls_json ?? undefined,
+    grounding: message.grounding ?? message.grounding_json ?? null,
+  }));
 }
 
 export function approvalTarget(message: Message, messages: Message[]) {

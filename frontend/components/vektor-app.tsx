@@ -14,6 +14,15 @@ import {
 } from "@/lib/activity";
 import type { ActivityItem, Theme } from "@/lib/activity";
 import { api, ApiError, compactConversation } from "@/lib/api";
+import type { ModelChoice } from "@/lib/model-choice";
+import {
+  clearModelChoice,
+  readModelChoice,
+  validateModelChoice,
+  writeModelChoice,
+} from "@/lib/model-choice";
+import { loadModelCatalog, loadProfiles, loadProviderSetting } from "@/lib/provider-cache";
+import { latestCitedMessageId, sourceBadgeCount } from "@/lib/sources";
 import { streamChat } from "@/lib/stream";
 import { Typewriter } from "@/lib/typewriter";
 import { approvalTarget, mapMessages } from "@/lib/conversations";
@@ -31,6 +40,7 @@ import type {
   LiveTurn,
   Me,
   Message,
+  ProviderProfile,
   ReasoningEffort,
   RetrievalMode,
   ToolCall,
@@ -43,6 +53,7 @@ import { Composer } from "./composer";
 import { ConfirmDialog } from "./drawer";
 import { Activity, BarChart3, BookOpen, ChevronRight, Cpu, Search, Settings, SidebarToggle, VektorLogo } from "./icons";
 import { KnowledgeView } from "./knowledge-view";
+import { SourcesPanel } from "./sources-panel";
 import { ArtifactPane, type ArtifactItem } from "./artifact-pane";
 import { LoginScreen } from "./login-screen";
 import { getSupabaseAccessToken, isSupabaseConfigured } from "@/lib/supabase";
@@ -192,14 +203,33 @@ export function VektorApp({ initialConversationId }: { initialConversationId?: s
 
   const [retrievalMode, setRetrievalMode] = useState<RetrievalMode>("auto");
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort | null>(null);
-  const [selectedModel, setSelectedModel] = useState<string | null>(null);
-  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
-  const [modelContextLength, setModelContextLength] = useState<number | null>(null);
+  const [modelChoice, setModelChoice] = useState<ModelChoice | null>(null);
+  const [defaultContextLength, setDefaultContextLength] = useState<number | null>(null);
+  const [providerProfiles, setProviderProfiles] = useState<ProviderProfile[]>([]);
+  const [defaultProvider, setDefaultProvider] = useState<string | null>(null);
+  const [defaultModel, setDefaultModel] = useState<string | null>(null);
+  const [providersLoaded, setProvidersLoaded] = useState(false);
+  const selectedModel = modelChoice?.model ?? null;
+  const selectedProfileId = modelChoice?.profileId ?? null;
   const [documentScope, setDocumentScope] = useState("");
   const [allowMutatingTools, setAllowMutatingTools] = useState(false);
   const [composerValue, setComposerValue] = useState("");
   const [composerDisabled, setComposerDisabled] = useState(false);
   const [live, setLive] = useState<LiveTurn | null>(null);
+  // "live" while streaming; a stored assistant message id after the turn is saved.
+  const [sourcesMessageId, setSourcesMessageId] = useState<string | null>(null);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const sourcesTarget =
+    sourcesMessageId === "live"
+      ? live && live.citations.length > 0
+        ? { citations: live.citations, grounding: null }
+        : null
+      : (() => {
+          const selected = messages.find((message) => message.id === sourcesMessageId);
+          if (!selected || selected.role !== "assistant") return null;
+          if (!selected.citations || selected.citations.length === 0) return null;
+          return { citations: selected.citations, grounding: selected.grounding ?? null };
+        })();
 
   // Stop button: the turn in flight (its abort controller and typewriter), and a counter that
   // lets late work from a stopped turn notice that a newer turn has started.
@@ -229,6 +259,7 @@ export function VektorApp({ initialConversationId }: { initialConversationId?: s
   useEffect(() => {
     try {
       setConnection(parseConnection(localStorage.getItem(CONNECTION_KEY)));
+      setModelChoice(readModelChoice(localStorage));
     } catch {
       // localStorage unavailable: continue with defaults.
     }
@@ -238,6 +269,89 @@ export function VektorApp({ initialConversationId }: { initialConversationId?: s
     setActivity(loadActivity());
     setHydrated(true);
   }, []);
+
+  useEffect(() => {
+    // Which provider/provider-default the backend would use when a turn carries no profile.
+    // Loaded once per connection so the composer can show the real default model and a saved
+    // pick can be checked against it instead of being sent to a provider that does not know it.
+    if (!hydrated || check.status !== "connected") return;
+    let cancelled = false;
+    void (async () => {
+      const [profiles, setting] = await Promise.all([
+        loadProfiles(connection).catch(() => [] as ProviderProfile[]),
+        loadProviderSetting(connection),
+      ]);
+      if (cancelled) return;
+      const defaultProfile = profiles.find((profile) => profile.is_default) ?? null;
+      const resolvedModel = defaultProfile?.model ?? setting?.model ?? null;
+      const catalogTarget = defaultProfile
+        ? { kind: "profile" as const, profileId: defaultProfile.id }
+        : setting && (setting.api_key_configured || setting.base_url)
+          ? { kind: "provider" as const, provider: setting.provider, baseUrl: setting.base_url }
+          : null;
+      setProviderProfiles(profiles);
+      setDefaultProvider(defaultProfile?.provider ?? setting?.provider ?? null);
+      setDefaultModel(resolvedModel);
+      setProvidersLoaded(true);
+
+      // The model's own context window comes from the provider catalogue, not a guess.
+      if (!resolvedModel || !catalogTarget) return;
+      const catalog = await loadModelCatalog(connection, catalogTarget).catch(() => null);
+      if (cancelled) return;
+      const option = catalog?.models.find((item) => item.id === resolvedModel) ?? null;
+      setDefaultContextLength(option?.context_length ?? null);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrated, check.status, connection, view]);
+
+  useEffect(() => {
+    if (!providersLoaded) return;
+    const next = validateModelChoice(modelChoice, providerProfiles, defaultProvider);
+    if (
+      next?.model === modelChoice?.model &&
+      next?.profileId === modelChoice?.profileId &&
+      next?.provider === modelChoice?.provider &&
+      next?.contextLength === modelChoice?.contextLength
+    ) {
+      return;
+    }
+    setModelChoice(next);
+    try {
+      if (next) writeModelChoice(localStorage, next);
+      else clearModelChoice(localStorage);
+    } catch {
+      // Storage unavailable: the in-memory choice is still correct for this session.
+    }
+  }, [providersLoaded, providerProfiles, defaultProvider, modelChoice]);
+
+  useEffect(() => {
+    // A saved pick from before context lengths were stored is completed from the catalogue.
+    if (!providersLoaded || !modelChoice || modelChoice.contextLength) return;
+    const target = modelChoice.profileId
+      ? { kind: "profile" as const, profileId: modelChoice.profileId }
+      : defaultProvider
+        ? { kind: "provider" as const, provider: defaultProvider }
+        : null;
+    if (!target) return;
+    let cancelled = false;
+    void loadModelCatalog(connection, target)
+      .then((catalog) => {
+        if (cancelled) return;
+        const option = catalog.models.find((item) => item.id === modelChoice.model);
+        if (!option?.context_length) return;
+        setModelChoice((current) =>
+          current && current.model === modelChoice.model && !current.contextLength
+            ? { ...current, contextLength: option.context_length }
+            : current,
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [providersLoaded, modelChoice, defaultProvider, connection]);
 
   useEffect(() => {
     // Wait for hydration so the pre-paint script's saved choice survives the first render.
@@ -349,7 +463,10 @@ export function VektorApp({ initialConversationId }: { initialConversationId?: s
     closeMobileSidebar();
     try {
       const detail = await api<ConversationDetail>(`conversations/${id}`, connection);
-      setMessages(mapMessages(detail));
+      const mapped = mapMessages(detail);
+      setMessages(mapped);
+      setSourcesMessageId(latestCitedMessageId(mapped));
+      setSourcesOpen(false);
       setContext(detail.context ?? null);
     } catch (cause) {
       setChatError(cause instanceof Error ? cause.message : "Could not open this conversation.");
@@ -361,6 +478,8 @@ export function VektorApp({ initialConversationId }: { initialConversationId?: s
     setActiveId(null);
     setSidebarHidden(true);
     setMessages([]);
+    setSourcesMessageId(null);
+    setSourcesOpen(false);
     setContext(null);
     setChatError(null);
     closeMobileSidebar();
@@ -481,6 +600,7 @@ export function VektorApp({ initialConversationId }: { initialConversationId?: s
         case "citations":
           turn.citations = event.citations ?? [];
           patchLive({ citations: turn.citations });
+          if (turn.citations.length > 0) setSourcesMessageId("live");
           break;
         case "tool":
           turn.toolCalls = [...turn.toolCalls, ...(event.tool_calls ?? [])];
@@ -512,6 +632,8 @@ export function VektorApp({ initialConversationId }: { initialConversationId?: s
       const payload: ChatRequest = {
         message: text,
         conversation_id: activeId ?? undefined,
+        // Never fall back to a usage statistic here: that is how a model from an old
+        // provider got sent to the current one. No pick means "use the backend default".
         ...(selectedModel ? { model: selectedModel } : {}),
         ...(selectedProfileId ? { provider_profile_id: selectedProfileId } : {}),
         retrieval_mode: retrievalMode,
@@ -543,6 +665,8 @@ export function VektorApp({ initialConversationId }: { initialConversationId?: s
         };
       }
       setMessages(mapped);
+      setSourcesMessageId(latestCitedMessageId(mapped));
+      setSourcesOpen(false);
       setContext(detail.context ?? null);
       if (startedNewSession) record("Started a new session", "session");
     } catch (cause) {
@@ -596,7 +720,19 @@ export function VektorApp({ initialConversationId }: { initialConversationId?: s
       setComposerDisabled(false);
       window.setTimeout(focusComposer, 0);
     }
-  }, [connection, activeId, messages, retrievalMode, documentScope, allowMutatingTools, reasoningEffort, refreshConversations, record]);
+  }, [
+    connection,
+    activeId,
+    messages,
+    retrievalMode,
+    documentScope,
+    allowMutatingTools,
+    reasoningEffort,
+    selectedModel,
+    selectedProfileId,
+    refreshConversations,
+    record,
+  ]);
 
   // Stop writing the current answer. If the answer already finished and is only being typed
   // out, this skips the animation and shows the whole thing.
@@ -614,6 +750,16 @@ export function VektorApp({ initialConversationId }: { initialConversationId?: s
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [composerDisabled, profileOpen, pendingDelete, stopChat]);
+
+  useEffect(() => {
+    // Escape closes the sources popover, but never steals the stop shortcut mid-answer.
+    if (!sourcesOpen || composerDisabled) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSourcesOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sourcesOpen, composerDisabled]);
 
   const handleUpload = useCallback(async (file: File) => {
     const body = new FormData();
@@ -735,6 +881,7 @@ export function VektorApp({ initialConversationId }: { initialConversationId?: s
         view={view}
         onNavigate={navigate}
         check={check}
+        activeModel={selectedModel ?? defaultModel}
         userName={userName}
         onOpenProfile={() => setProfileOpen(true)}
         theme={theme}
@@ -779,6 +926,10 @@ export function VektorApp({ initialConversationId }: { initialConversationId?: s
                         connection={connection}
                         onWidgetMessage={(text) => void runChat(text)}
                         onChooseOption={(text) => void runChat(text)}
+                        onShowSources={(messageId) => {
+                          setSourcesMessageId(messageId);
+                          setSourcesOpen(true);
+                        }}
                       />
                     </div>
                   ))}
@@ -850,19 +1001,47 @@ export function VektorApp({ initialConversationId }: { initialConversationId?: s
               reasoningEffort={reasoningEffort}
               onReasoningEffortChange={setReasoningEffort}
               onStop={stopChat}
-              model={selectedModel || check.model}
-              modelContextLength={modelContextLength}
+              model={selectedModel ?? defaultModel}
+              modelContextLength={modelChoice ? modelChoice.contextLength : defaultContextLength}
               context={context}
               compacting={compacting}
               onCompact={() => void compactHistory()}
               connection={connection}
               activeProfileId={selectedProfileId}
               onSelectModel={(nextModel, nextProfileId, ctxLen) => {
-                setSelectedModel(nextModel);
-                setSelectedProfileId(nextProfileId);
-                setModelContextLength(ctxLen ?? null);
+                const provider = nextProfileId
+                  ? (providerProfiles.find((profile) => profile.id === nextProfileId)?.provider ?? null)
+                  : defaultProvider;
+                const choice: ModelChoice = {
+                  model: nextModel,
+                  profileId: nextProfileId,
+                  provider,
+                  contextLength: ctxLen ?? null,
+                };
+                setModelChoice(choice);
+                try {
+                  writeModelChoice(localStorage, choice);
+                } catch {
+                  // Ignore storage errors in restricted browsers.
+                }
               }}
               onOpenSettings={() => navigate("settings")}
+              sourcesCount={
+                sourcesTarget
+                  ? sourceBadgeCount(sourcesTarget.citations, sourcesTarget.grounding)
+                  : null
+              }
+              sourcesOpen={sourcesOpen}
+              onToggleSources={() => setSourcesOpen((open) => !open)}
+              sourcesPanel={
+                sourcesTarget && sourcesOpen ? (
+                  <SourcesPanel
+                    citations={sourcesTarget.citations}
+                    grounding={sourcesTarget.grounding}
+                    onClose={() => setSourcesOpen(false)}
+                  />
+                ) : null
+              }
             />
           </>
         )}

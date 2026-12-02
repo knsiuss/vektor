@@ -17,14 +17,6 @@ export function formatContextLength(value: number | null): string {
   return `${Math.round(value / 1000)}k`;
 }
 
-/** USD per million tokens; null pricing means the provider did not publish it. */
-export function formatPrice(value: number | null): string {
-  if (value === null) return "—";
-  if (value === 0) return "Free";
-  return `$${value < 1 ? value.toFixed(2) : value.toFixed(1)}/M`;
-}
-
-
 /**
  * Curated fallback when a provider cannot be listed (no key, offline, unsupported endpoint).
  * Used only to keep the picker usable.
@@ -34,11 +26,18 @@ export const FALLBACK_MODELS: Record<string, string[]> = {
   anthropic: ["anthropic/claude-fable-5.2", "anthropic/claude-sonnet-5.5", "anthropic/claude-haiku-5.5"],
   google: ["google/gemini-4-neon", "google/gemini-4-hydrogen", "google/gemini-omni-1.2-flash"],
   openrouter: ["liquid/lfm-3-1.7b:free", "inclusionai/ling-3.2-flash:free", "baidu/ernie-5.5-flash-preview:free"],
-  mistral: ["mistralai/mistral-large-4-0", "mistralai/mistral-medium-3-5", "mistralai/mistral-small-2603"],
+  // Native Mistral ids: the api.mistral.ai endpoint rejects OpenRouter-style "mistralai/" ids.
+  mistral: ["mistral-large-latest", "mistral-medium-latest", "mistral-small-latest"],
   deepseek: ["deepseek/deepseek-v4.1-flash-1017", "deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4-pro-0813"],
   qwen: ["qwen/qwen4-max", "qwen/qwen3.8-max-prime", "qwen/qwen3.8-flash"],
   custom: [],
 };
+
+/** One option standing in for the model a provider or profile is already configured with. */
+export function configuredModelOption(model: string | null | undefined): ProviderModel[] {
+  if (!model) return [];
+  return [{ id: model, name: model, context_length: null }];
+}
 
 export function fallbackModels(provider: string): ProviderModel[] {
   return (FALLBACK_MODELS[provider] ?? []).map((id) => ({

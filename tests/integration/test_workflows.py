@@ -48,15 +48,18 @@ async def test_workflow_4_step_pause_approve_reject_and_tenant_isolation() -> No
     try:
         async with factory() as session:
             embedder = LocalHashEmbeddingProvider()
-            knowledge = KnowledgeRepository(session=session, embedding_provider=embedder)
+            knowledge = KnowledgeRepository(
+                session=session, embedding_provider=embedder, principal=tenant_a
+            )
             await knowledge.ingest_document(
                 title="Failover.md",
                 content="Run pg_ctl promote on the standby PostgreSQL node.",
                 source="Failover.md",
             )
             tools = build_default_tool_registry(
-                conversation_repo=ConversationRepository(session=session),
+                conversation_repo=ConversationRepository(session=session, principal=tenant_a),
                 knowledge_repo=knowledge,
+                tenant_id=tenant_a.tenant_id,
             )
 
             repo_a = WorkflowRepository(session=session, principal=tenant_a)

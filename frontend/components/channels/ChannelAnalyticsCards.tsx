@@ -13,7 +13,7 @@ export function ChannelAnalyticsCards() {
   const [data, setData] = useState<AnalyticsData | null>(null);
 
   useEffect(() => {
-    fetch("/api/v1/channels/analytics")
+    fetch("/api/backend/channels/analytics")
       .then((res) => (res.ok ? (res.json() as Promise<AnalyticsData>) : null))
       .then((payload) => {
         if (payload) setData(payload);

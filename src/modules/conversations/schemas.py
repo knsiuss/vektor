@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -29,6 +30,10 @@ class MessageItem(BaseModel):
     total_tokens: int
     status: str | None = None
     clarify_options: list[str] | None = None
+    citations_json: list[dict[str, Any]] | None = None
+    tool_calls_json: list[dict[str, Any]] | None = None
+    grounding_json: dict[str, Any] | None = None
+    reasoning: str | None = None
     created_at: datetime
 
 

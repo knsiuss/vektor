@@ -104,6 +104,8 @@ class DockerSandbox:
             "--rm",
             "--network=none",
             "--read-only",
+            "--user",
+            "65534:65534",
             "--cap-drop=ALL",
             "--security-opt",
             "no-new-privileges",

@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import UTC, datetime
 from typing import Any
@@ -133,14 +134,14 @@ def build_default_tool_registry(
     )
 
     settings = get_settings()
-    skills = skill_registry or SkillRegistry(settings.skills_dir)
+    skills = skill_registry or SkillRegistry(settings.skills_dir, tenant_id=tenant_id or None)
     sandbox = sandbox_backend or build_sandbox_backend(settings)
 
     async def _read_skill(args: dict[str, Any]) -> str:
         name = str(args.get("name", "")).strip()
         if not name:
             return "Error: 'name' parameter is required."
-        content = skills.read_skill(name)
+        content = await asyncio.to_thread(skills.read_skill, name)
         return content if content is not None else f"Skill '{name}' not found."
 
     registry.register(
@@ -163,7 +164,8 @@ def build_default_tool_registry(
         instructions = str(args.get("instructions", "")).strip()
         if not name or not instructions:
             return "Error: 'name' and 'instructions' are required."
-        path = skills.save_skill(
+        path = await asyncio.to_thread(
+            skills.save_skill,
             name=name,
             description=description or "Learned operational skill.",
             instructions=instructions,

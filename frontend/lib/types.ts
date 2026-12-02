@@ -23,6 +23,9 @@ export type Message = {
   toolCalls?: ToolCall[];
   grounding?: GroundingReport | null;
   reasoning?: string | null;
+  citations_json?: Citation[] | null;
+  tool_calls_json?: ToolCall[] | null;
+  grounding_json?: GroundingReport | null;
   status?: "answer" | "clarify" | "unknown" | null;
   clarify_options?: string[] | null;
   /** Assistant notice for a turn the provider could not answer (rate limit, timeout, outage). */
@@ -43,6 +46,7 @@ export type ToolCall = {
   status: "success" | "blocked" | "error";
   output: string;
   ui_resource_uri?: string | null;
+  approval_id?: string | null;
 };
 
 export type Citation = {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   cleanModelName,
+  configuredModelOption,
   filterModels,
   formatContextLength,
   shortModelName,
@@ -34,6 +35,18 @@ describe("filterModels", () => {
 
   it("returns an empty list when nothing matches", () => {
     expect(filterModels(models, "nope")).toHaveLength(0);
+  });
+});
+
+describe("configuredModelOption", () => {
+  it("keeps the configured id instead of substituting another provider's list", () => {
+    expect(configuredModelOption("mistral-large-latest")).toEqual([
+      { id: "mistral-large-latest", name: "mistral-large-latest", context_length: null },
+    ]);
+  });
+
+  it("returns nothing when no model is configured", () => {
+    expect(configuredModelOption(null)).toEqual([]);
   });
 });
 

@@ -51,5 +51,6 @@ def test_verify_discord_signature() -> None:
     ts = "1700000000"
     body = b'{"type":1}'
     sig_hex = priv.sign(ts.encode() + body).hex()
-    assert verify_discord_signature(body, sig_hex, ts, pub_hex) is True
-    assert verify_discord_signature(body, "00" * 64, ts, pub_hex) is False
+    assert verify_discord_signature(body, sig_hex, ts, pub_hex, now=1700000010.0) is True
+    assert verify_discord_signature(body, sig_hex, ts, pub_hex, now=1700000500.0) is False
+    assert verify_discord_signature(body, "00" * 64, ts, pub_hex, now=1700000010.0) is False

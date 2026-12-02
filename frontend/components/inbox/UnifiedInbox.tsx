@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -31,8 +31,13 @@ export function UnifiedInbox() {
   const [sending, setSending] = useState(false);
   const [promotedId, setPromotedId] = useState<string | null>(null);
 
+  const selectedIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    selectedIdRef.current = selected?.id ?? null;
+  }, [selected?.id]);
+
   const loadSessions = useCallback(async () => {
-    const res = await fetch("/api/v1/inbox/sessions");
+    const res = await fetch("/api/backend/inbox/sessions");
     if (res.ok) {
       const list = (await res.json()) as InboxSession[];
       setSessions(list);
@@ -41,29 +46,29 @@ export function UnifiedInbox() {
   }, []);
 
   const loadMessages = useCallback(async (sessionId: string) => {
-    const res = await fetch(`/api/v1/inbox/sessions/${encodeURIComponent(sessionId)}/messages`);
+    const res = await fetch(`/api/backend/inbox/sessions/${encodeURIComponent(sessionId)}/messages`);
     if (res.ok) setMessages((await res.json()) as InboxMessage[]);
   }, []);
 
   useEffect(() => {
     void loadSessions();
-    const es = new EventSource("/api/v1/inbox/stream");
+    const es = new EventSource("/api/backend/inbox/stream");
     const refresh = () => {
       void loadSessions();
-      if (selected) void loadMessages(selected.id);
+      if (selectedIdRef.current) void loadMessages(selectedIdRef.current);
     };
     es.addEventListener("inbox.message", refresh);
     es.addEventListener("inbox.assigned", refresh);
     return () => es.close();
-  }, [loadSessions, loadMessages, selected]);
+  }, [loadSessions, loadMessages]);
 
   useEffect(() => {
     if (selected) void loadMessages(selected.id);
     else setMessages([]);
-  }, [selected, loadMessages]);
+  }, [selected?.id, loadMessages]);
 
   async function assignToMe(item: InboxSession) {
-    const res = await fetch(`/api/v1/inbox/sessions/${encodeURIComponent(item.id)}/assign`, {
+    const res = await fetch(`/api/backend/inbox/sessions/${encodeURIComponent(item.id)}/assign`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
@@ -72,7 +77,7 @@ export function UnifiedInbox() {
   }
 
   async function toggleHandover(item: InboxSession) {
-    const res = await fetch(`/api/v1/inbox/sessions/${encodeURIComponent(item.id)}/handover`, {
+    const res = await fetch(`/api/backend/inbox/sessions/${encodeURIComponent(item.id)}/handover`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ handover_mode: !item.handover_mode }),
@@ -83,7 +88,7 @@ export function UnifiedInbox() {
   async function promoteToKB(messageId: string) {
     if (!selected) return;
     const res = await fetch(
-      `/api/v1/inbox/sessions/${encodeURIComponent(selected.id)}/messages/${encodeURIComponent(messageId)}/promote-kb`,
+      `/api/backend/inbox/sessions/${encodeURIComponent(selected.id)}/messages/${encodeURIComponent(messageId)}/promote-kb`,
       { method: "POST" },
     );
     if (res.ok) setPromotedId(messageId);
@@ -94,7 +99,7 @@ export function UnifiedInbox() {
     if (!selected || !replyText.trim() || sending) return;
     setSending(true);
     try {
-      const res = await fetch(`/api/v1/inbox/sessions/${encodeURIComponent(selected.id)}/reply`, {
+      const res = await fetch(`/api/backend/inbox/sessions/${encodeURIComponent(selected.id)}/reply`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: replyText.trim() }),

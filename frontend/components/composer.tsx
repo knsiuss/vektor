@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 
 import { shortModelName } from "@/lib/models";
@@ -75,6 +76,10 @@ export function Composer({
   activeProfileId,
   onSelectModel,
   onOpenSettings,
+  sourcesCount,
+  sourcesOpen,
+  onToggleSources,
+  sourcesPanel,
 }: {
   value: string;
   onValueChange: (value: string) => void;
@@ -103,6 +108,12 @@ export function Composer({
   onSelectModel?: (model: string, profileId: string | null, contextLength?: number | null) => void;
   /** Jump to provider settings from the model menu. */
   onOpenSettings?: () => void;
+  /** Citations available for the selected answer; null hides the corner toggle. */
+  sourcesCount?: number | null;
+  sourcesOpen?: boolean;
+  onToggleSources?: () => void;
+  /** Panel rendered above the footer, anchored to the bottom-right corner. */
+  sourcesPanel?: ReactNode;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -307,6 +318,19 @@ export function Composer({
           Vektor is AI and can make mistakes. Please double-check responses.
         </span>
         <span className="composer-meta-right" ref={modelMenuRef}>
+          {onToggleSources && sourcesCount !== null && sourcesCount !== undefined && (
+            <button
+              type="button"
+              className={`composer-sources-toggle ${sourcesOpen ? "is-open" : ""}`}
+              aria-pressed={Boolean(sourcesOpen)}
+              aria-label="Toggle sources"
+              title="Sources for this answer"
+              onClick={onToggleSources}
+            >
+              <FileText size={15} aria-hidden="true" />
+              {sourcesCount > 0 && <span>{sourcesCount}</span>}
+            </button>
+          )}
           <button
             type="button"
             className={`composer-model-trigger ${modelMenuOpen ? "is-open" : ""}`}
@@ -320,6 +344,7 @@ export function Composer({
               {reasoningEffort ? REASONING_LABELS[reasoningEffort] : "Effort"}
             </span>
           </button>
+          {sourcesPanel}
           {modelMenuOpen && (
             <div className="composer-model-menu" role="menu" aria-label="Model and effort">
               <div className="composer-model-menu-head">

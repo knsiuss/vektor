@@ -1,3 +1,4 @@
+import asyncio
 import base64
 from collections.abc import Callable
 from io import BytesIO
@@ -52,9 +53,9 @@ class DocumentExtractor:
         if ext in _TEXT_EXTENSIONS:
             return self._extract_text(content_bytes)
         if ext == ".pdf":
-            return self._extract_pdf(content_bytes)
+            return await asyncio.to_thread(self._extract_pdf, content_bytes)
         if ext == ".docx":
-            return self._extract_docx(content_bytes)
+            return await asyncio.to_thread(self._extract_docx, content_bytes)
         if ext in _IMAGE_MIME_TYPES:
             return await self._extract_image(content_bytes, mime_type=_IMAGE_MIME_TYPES[ext])
 

@@ -85,5 +85,9 @@ def test_budgeted_history_is_an_ordered_subsequence_of_replayable_turns(
     assert all(item.role in REPLAYABLE_ROLES for item in selected)
     if max_messages == 0:
         assert selected == []
+    elif replayable:
+        # Trailing non-replayable tool messages must never hide earlier replayable turns.
+        assert len(selected) >= 1
+        assert selected[-1] is replayable[-1]
     # One oversized newest message is deliberately kept so a turn is never empty.
     assert len(selected) <= max(1, max_messages)

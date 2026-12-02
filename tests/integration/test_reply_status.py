@@ -77,16 +77,20 @@ async def _client(provider: _ScriptedProvider) -> AsyncIterator[httpx.AsyncClien
     def _override(
         session: Annotated[AsyncSession, Depends(get_db_session)],
     ) -> ChatService:
+        from modules.identity.principal import DEV_PRINCIPAL
+
         return ChatService(
             provider=provider,
-            repository=ConversationRepository(session=session),
+            repository=ConversationRepository(session=session, principal=DEV_PRINCIPAL),
         )
 
     def _override_factory():
+        from modules.identity.principal import DEV_PRINCIPAL
+
         def _factory(session: AsyncSession) -> ChatService:
             return ChatService(
                 provider=provider,
-                repository=ConversationRepository(session=session),
+                repository=ConversationRepository(session=session, principal=DEV_PRINCIPAL),
             )
 
         return _factory

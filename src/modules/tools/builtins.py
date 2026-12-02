@@ -6,7 +6,11 @@ from core.config.settings import get_settings
 from modules.conversations.repository import ConversationRepository
 from modules.knowledge.repository import KnowledgeRepository
 from modules.mcp_apps.widgets import OPS_HEALTH_WIDGET_URI
-from modules.sandbox.backend import SandboxBackend, build_sandbox_backend
+from modules.sandbox.backend import (
+    SandboxBackend,
+    SandboxIsolationError,
+    build_sandbox_backend,
+)
 from modules.skills.registry import SkillRegistry
 from modules.tools.registry import ToolRegistry
 from modules.tools.schemas import ToolDefinition
@@ -17,6 +21,7 @@ def build_default_tool_registry(
     *,
     conversation_repo: ConversationRepository,
     knowledge_repo: KnowledgeRepository,
+    tenant_id: str = "",
     skill_registry: SkillRegistry | None = None,
     sandbox_backend: SandboxBackend | None = None,
 ) -> ToolRegistry:
@@ -188,7 +193,10 @@ def build_default_tool_registry(
         if not command:
             return "Error: 'command' parameter is required."
         timeout = min(max(float(args.get("timeout_seconds", 15.0)), 1.0), 60.0)
-        res = await sandbox.run(command, timeout_seconds=timeout)
+        try:
+            res = await sandbox.run(command, timeout_seconds=timeout, tenant_id=tenant_id)
+        except SandboxIsolationError as exc:
+            return json.dumps({"exit_code": 126, "stdout": "", "stderr": str(exc)})
         return json.dumps(
             {
                 "exit_code": res.exit_code,

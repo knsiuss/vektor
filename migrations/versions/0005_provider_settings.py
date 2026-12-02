@@ -24,7 +24,9 @@ def upgrade() -> None:
         sa.Column("model", sa.String(128), nullable=True),
         sa.Column("api_key_hash", sa.String(64), nullable=True),
         sa.Column("base_url", sa.String(512), nullable=True),
-        sa.Column("connection_status", sa.String(16), nullable=False, server_default="disconnected"),
+        sa.Column(
+            "connection_status", sa.String(16), nullable=False, server_default="disconnected"
+        ),
         sa.Column("connection_error", sa.String(512), nullable=True),
         sa.Column("last_checked_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("latency_ms", sa.Integer, nullable=True),

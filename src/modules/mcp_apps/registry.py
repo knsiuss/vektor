@@ -27,10 +27,6 @@ class UIResourceRegistry:
     def get(self, uri: str) -> UIResource | None:
         return self._resources.get(uri)
 
-    def list_uris(self) -> list[str]:
-        return list(self._resources.keys())
-
-
 def build_default_ui_registry() -> UIResourceRegistry:
     """Create the default registry populated with built-in Vektor MCP App widgets."""
     registry = UIResourceRegistry()

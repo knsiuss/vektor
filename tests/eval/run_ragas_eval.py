@@ -23,7 +23,7 @@ async def _run_eval(dataset_path: Path, output_path: Path | None) -> dict[str, A
             "RAGAS evaluation requires optional dependencies: pip install 'vektor[eval]'"
         ) from exc
 
-    rows = json.loads(dataset_path.read_text(encoding="utf-8"))
+    rows = json.loads(await asyncio.to_thread(dataset_path.read_text, "utf-8"))
     records: dict[str, list[Any]] = {
         "question": [],
         "answer": [],
@@ -43,7 +43,9 @@ async def _run_eval(dataset_path: Path, output_path: Path | None) -> dict[str, A
     )
     summary: dict[str, Any] = dict(result)
     if output_path is not None:
-        output_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        await asyncio.to_thread(
+            output_path.write_text, json.dumps(summary, indent=2), "utf-8"
+        )
     return summary
 
 

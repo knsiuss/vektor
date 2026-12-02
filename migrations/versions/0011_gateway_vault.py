@@ -39,7 +39,9 @@ def upgrade() -> None:
             sa.Column("status", sa.String(16), nullable=False, server_default="active"),
             sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         )
-        op.create_index("ix_provider_keys_tenant_provider", "provider_keys", ["tenant_id", "provider"])
+        op.create_index(
+            "ix_provider_keys_tenant_provider", "provider_keys", ["tenant_id", "provider"]
+        )
         op.create_index("ix_provider_keys_tenant_fp", "provider_keys", ["tenant_id", "fingerprint"])
     if "model_registry" not in existing:
         op.create_table(
@@ -51,7 +53,9 @@ def upgrade() -> None:
             sa.Column("caps_json", sa.Text, nullable=False, server_default="{}"),
             sa.Column("price_in_micros", sa.BigInteger, nullable=False, server_default="0"),
             sa.Column("price_out_micros", sa.BigInteger, nullable=False, server_default="0"),
-            sa.Column("price_cache_write_micros", sa.BigInteger, nullable=False, server_default="0"),
+            sa.Column(
+                "price_cache_write_micros", sa.BigInteger, nullable=False, server_default="0"
+            ),
             sa.Column("price_cache_read_micros", sa.BigInteger, nullable=False, server_default="0"),
             sa.Column("effective_from", sa.DateTime(timezone=True), nullable=False),
             sa.Column("status", sa.String(24), nullable=False, server_default="verified"),

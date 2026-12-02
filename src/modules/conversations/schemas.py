@@ -71,15 +71,6 @@ class ModelUsageBreakdown(BaseModel):
     total_tokens: int
 
 
-class DailyUsage(BaseModel):
-    """Daily usage totals for a single day."""
-
-    date: str
-    conversations: int
-    messages: int
-    tokens: int
-
-
 class UsageSummary(BaseModel):
     """Platform-wide conversation and token usage metrics."""
 

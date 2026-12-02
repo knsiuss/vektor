@@ -1,15 +1,12 @@
 """Per-user prompt overrides."""
 
-from datetime import UTC, datetime
+from datetime import datetime
 
 from sqlalchemy import DateTime, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from core.database import Base
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
+from core.models import utc_now
 
 
 class PromptTemplate(Base):
@@ -25,5 +22,5 @@ class PromptTemplate(Base):
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utc_now, onupdate=_utc_now
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
     )

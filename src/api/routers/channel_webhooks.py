@@ -37,6 +37,8 @@ from modules.channels.dedup import WebhookDeduplicator
 from modules.channels.models import ChannelConnector
 from modules.channels.repository import ChannelNotFoundError, ChannelRepository, channel_owner_id
 from modules.channels.security import (
+    ChannelSecretUnavailableError,
+    channel_master_key,
     decrypt_channel_config,
     verify_discord_signature,
     verify_meta_signature,
@@ -49,10 +51,6 @@ from modules.usage.recorder import UsageRecorder
 router = APIRouter(prefix="/api/v1/public/channels", tags=["channel-webhooks"])
 _dedup = WebhookDeduplicator()
 _pii_scrubber = PIIScrubber()
-
-
-def _master_key(settings: Settings) -> str:
-    return settings.kms_master_key.get_secret_value() if settings.kms_master_key else ""
 
 
 async def _load_connector_for_webhook(
@@ -70,8 +68,9 @@ async def _load_connector_for_webhook(
         or request.query_params.get("secret")
         or ""
     )
-    if connector.channel_type != "discord" and presented and not compare_digest(
-        presented, connector.webhook_secret
+    secret_ok = bool(connector.webhook_secret) and bool(presented)
+    if connector.channel_type != "discord" and not (
+        secret_ok and compare_digest(presented, connector.webhook_secret)
     ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid webhook secret.")
 
@@ -85,18 +84,38 @@ async def _load_connector_for_webhook(
     return connector
 
 
+def _channel_config(connector: ChannelConnector, settings: Settings) -> dict[str, str]:
+    """Open this connector's credentials, or fail with a clear 503 instead of a 500."""
+    try:
+        return decrypt_channel_config(
+            connector.config,
+            master_key=channel_master_key(settings),
+            tenant_id=connector.tenant_id,
+            connector_id=connector.id,
+        )
+    except ChannelSecretUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+
+
 async def _run_turn_if_not_handed_over(
     session: AsyncSession,
     connector: ChannelConnector,
     external_user_id: str,
     text: str,
     service_factory: ChatServiceFactory,
+    *,
+    request: Request,
 ) -> str | None:
     principal = Principal(
         user_id=channel_owner_id(connector.channel_type, external_user_id),
         tenant_id=connector.tenant_id,
         roles=frozenset({"member"}),
     )
+    # The conversation is owned by the sender, not by the webhook identity that auth
+    # installed, so the turn must run as the sender.
+    request.state.acting_principal = principal
     channel_session = await ChannelRepository(session).get_or_create_session(
         connector, external_user_id
     )
@@ -153,7 +172,7 @@ async def _process_telegram_bg(
 ) -> None:
     async with get_session_factory(request)() as bg_session:
         reply = await _run_turn_if_not_handed_over(
-            bg_session, connector, external_user_id, text, service_factory
+            bg_session, connector, external_user_id, text, service_factory, request=request
         )
         await bg_session.commit()
     bot_token = cfg.get("bot_token", "")
@@ -173,7 +192,7 @@ async def _process_whatsapp_bg(
 ) -> None:
     async with get_session_factory(request)() as bg_session:
         reply = await _run_turn_if_not_handed_over(
-            bg_session, connector, external_user_id, text, service_factory
+            bg_session, connector, external_user_id, text, service_factory, request=request
         )
         await bg_session.commit()
     if not reply:
@@ -202,12 +221,7 @@ async def telegram_webhook(
     inbound = parse_telegram_update(payload)
     if inbound is None or not _dedup.mark_if_new(connector.id, inbound.external_event_id):
         return {"ok": True}
-    cfg = decrypt_channel_config(
-        connector.config,
-        master_key=_master_key(settings),
-        tenant_id=connector.tenant_id,
-        connector_id=connector.id,
-    )
+    cfg = _channel_config(connector, settings)
     background_tasks.add_task(
         _process_telegram_bg,
         request,
@@ -248,14 +262,9 @@ async def whatsapp_webhook(
     service_factory: Annotated[ChatServiceFactory, Depends(get_chat_service_factory)],
 ) -> dict[str, bool]:
     raw_body = await request.body()
-    cfg = decrypt_channel_config(
-        connector.config,
-        master_key=_master_key(settings),
-        tenant_id=connector.tenant_id,
-        connector_id=connector.id,
-    )
+    cfg = _channel_config(connector, settings)
     app_secret = cfg.get("app_secret", "")
-    if app_secret and not verify_meta_signature(
+    if not app_secret or not verify_meta_signature(
         raw_body, request.headers.get("x-hub-signature-256"), app_secret
     ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid Meta signature.")
@@ -285,14 +294,9 @@ async def discord_webhook(
     service_factory: Annotated[ChatServiceFactory, Depends(get_chat_service_factory)],
 ) -> dict[str, Any]:
     raw_body = await request.body()
-    cfg = decrypt_channel_config(
-        connector.config,
-        master_key=_master_key(settings),
-        tenant_id=connector.tenant_id,
-        connector_id=connector.id,
-    )
+    cfg = _channel_config(connector, settings)
     public_key = cfg.get("public_key", "")
-    if public_key and not verify_discord_signature(
+    if not public_key or not verify_discord_signature(
         raw_body,
         request.headers.get("x-signature-ed25519"),
         request.headers.get("x-signature-timestamp"),
@@ -311,7 +315,7 @@ async def discord_webhook(
         return {"type": 4, "data": {"content": "Silakan kirim pesan teks."}}
 
     reply = await _run_turn_if_not_handed_over(
-        session, connector, inbound.external_user_id, inbound.text, service_factory
+        session, connector, inbound.external_user_id, inbound.text, service_factory, request=request
     )
     if reply is None:
         return {"type": 4, "data": {"content": "Pesan Anda sedang ditangani oleh tim kami."}}

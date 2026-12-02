@@ -1,18 +1,10 @@
-from datetime import UTC, datetime
-from uuid import uuid4
+from datetime import datetime
 
 from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from core.database import Base
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _new_uuid() -> str:
-    return str(uuid4())
+from core.models import new_uuid, utc_now
 
 
 class ChannelConnector(Base):
@@ -20,7 +12,7 @@ class ChannelConnector(Base):
 
     __tablename__ = "channel_connectors"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     channel_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -33,13 +25,13 @@ class ChannelConnector(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        default=_utc_now,
+        default=utc_now,
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        default=_utc_now,
-        onupdate=_utc_now,
+        default=utc_now,
+        onupdate=utc_now,
     )
 
 
@@ -48,7 +40,7 @@ class ChannelSession(Base):
 
     __tablename__ = "channel_sessions"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     connector_id: Mapped[str] = mapped_column(
         String(36),
         ForeignKey("channel_connectors.id", ondelete="CASCADE"),
@@ -69,11 +61,11 @@ class ChannelSession(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        default=_utc_now,
+        default=utc_now,
     )
     last_active_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        default=_utc_now,
-        onupdate=_utc_now,
+        default=utc_now,
+        onupdate=utc_now,
     )

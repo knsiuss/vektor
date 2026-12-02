@@ -77,19 +77,19 @@ async def test_ensure_public_url_blocks_internal_and_odd_targets(url: str) -> No
 async def test_ensure_public_url_blocks_hostname_resolving_private(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_resolve(host: str, port: int) -> list[str]:
+    def fake_resolve(host: str, port: int) -> list[str]:
         return ["10.0.0.7"]
 
-    monkeypatch.setattr("modules.tools.web._resolve_addresses", fake_resolve)
+    monkeypatch.setattr("core.netguard._resolve", lambda host, port: fake_resolve(host, port))
     with pytest.raises(WebToolError, match="private or reserved"):
         await ensure_public_url("https://internal.example.com/docs")
 
 
 async def test_fetch_web_page_rejects_redirect_to_internal(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_resolve(host: str, port: int) -> list[str]:
+    def fake_resolve(host: str, port: int) -> list[str]:
         return ["93.184.216.34"]
 
-    monkeypatch.setattr("modules.tools.web._resolve_addresses", fake_resolve)
+    monkeypatch.setattr("core.netguard._resolve", lambda host, port: fake_resolve(host, port))
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(302, headers={"location": "http://127.0.0.1/secret"})
@@ -100,10 +100,10 @@ async def test_fetch_web_page_rejects_redirect_to_internal(monkeypatch: pytest.M
 
 
 async def test_fetch_web_page_returns_title_and_text(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_resolve(host: str, port: int) -> list[str]:
+    def fake_resolve(host: str, port: int) -> list[str]:
         return ["93.184.216.34"]
 
-    monkeypatch.setattr("modules.tools.web._resolve_addresses", fake_resolve)
+    monkeypatch.setattr("core.netguard._resolve", lambda host, port: fake_resolve(host, port))
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -128,10 +128,10 @@ async def test_fetch_web_page_returns_title_and_text(monkeypatch: pytest.MonkeyP
 async def test_fetch_web_page_rejects_unsupported_content_type(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_resolve(host: str, port: int) -> list[str]:
+    def fake_resolve(host: str, port: int) -> list[str]:
         return ["93.184.216.34"]
 
-    monkeypatch.setattr("modules.tools.web._resolve_addresses", fake_resolve)
+    monkeypatch.setattr("core.netguard._resolve", lambda host, port: fake_resolve(host, port))
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(

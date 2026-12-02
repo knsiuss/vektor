@@ -27,7 +27,10 @@ def chunk_text(
             prefix_parts.append(f"Section: {section_title}")
         prefix = f"[{' | '.join(prefix_parts)}]\n" if prefix_parts else ""
 
-        for raw_segment in _sliding_window(body, chunk_size=chunk_size, overlap=overlap):
+        # The emitted chunk is prefix + segment, so the window must fit inside chunk_size.
+        window = max(1, chunk_size - len(prefix))
+        bounded_overlap = min(overlap, window // 2)
+        for raw_segment in _sliding_window(body, chunk_size=window, overlap=bounded_overlap):
             chunks.append(f"{prefix}{raw_segment}")
 
     return chunks

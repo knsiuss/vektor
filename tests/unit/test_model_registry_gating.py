@@ -3,10 +3,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from core.database import Base
 from modules.llm_gateway.errors import classify_error
 from modules.llm_gateway.registry import ModelCaps, ModelRegistryService
-from modules.model_gateway.schemas import TokenUsage
 
 
-async def test_model_registry_gating_cost_and_error_matrix() -> None:
+async def test_model_registry_gating_and_error_matrix() -> None:
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -19,9 +18,6 @@ async def test_model_registry_gating_cost_and_error_matrix() -> None:
                 model_id="openai/gpt-4o-mini",
                 provider="openrouter",
                 caps=ModelCaps(tool_calling=True, structured_output=True, caching=True),
-                price_in_micros=150_000,
-                price_out_micros=600_000,
-                price_cache_read_micros=75_000,
                 status="verified",
                 eval_score=0.96,
             )
@@ -48,15 +44,6 @@ async def test_model_registry_gating_cost_and_error_matrix() -> None:
 
             d_blk = svc.check_capabilities(blocked)
             assert d_blk.allowed is False
-
-            usage = TokenUsage(
-                prompt_tokens=1_000_000,
-                completion_tokens=1_000_000,
-                total_tokens=2_000_000,
-                cached_tokens=500_000,
-            )
-            # 500k uncached in (75k) + 500k cached read (37.5k) + 1M out (600k) = 712,500 micros
-            assert svc.estimate_cost_micros(usage, verified) == 712_500
 
             err_byok = classify_error(401, "Invalid key", key_mode="byok")
             assert err_byok.category == "AUTH"

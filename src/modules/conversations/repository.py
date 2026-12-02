@@ -33,6 +33,10 @@ class ConversationRepository:
         self._session = session
         self._principal = principal or DEV_PRINCIPAL
 
+    @property
+    def tenant_id(self) -> str:
+        return self._principal.tenant_id
+
     def _scope(self, *, tenant_wide: bool = False) -> ColumnElement[bool]:
         """Conversations the caller may see: own threads, or the whole tenant for admins."""
         clauses = [Conversation.tenant_id == self._principal.tenant_id]

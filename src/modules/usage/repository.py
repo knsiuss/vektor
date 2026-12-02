@@ -77,14 +77,14 @@ class UsageEventRepository:
             offset = 1 if by_user else 0
             rows.append(
                 UsageBreakdownRow(
-                    user_id=record[0] if by_user else None,
-                    kind=record[offset],
-                    provider=record[offset + 1],
-                    model=record[offset + 2],
-                    calls=int(record[offset + 3]),
-                    prompt_tokens=int(record[offset + 4]),
-                    completion_tokens=int(record[offset + 5]),
-                    total_tokens=int(record[offset + 6]),
+                    user_id=str(record[0]) if by_user else None,
+                    kind=str(record[offset]),
+                    provider=str(record[offset + 1]),
+                    model=str(record[offset + 2]),
+                    calls=int(str(record[offset + 3])),
+                    prompt_tokens=int(str(record[offset + 4])),
+                    completion_tokens=int(str(record[offset + 5])),
+                    total_tokens=int(str(record[offset + 6])),
                 )
             )
 

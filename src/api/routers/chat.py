@@ -15,11 +15,13 @@ from api.dependencies import (
     get_usage_recorder,
     require_budget,
 )
+from api.security import require_admin_role
 from api.streaming import stream_events
 from modules.ai_runtime.schemas import ChatTurnInput, ChatTurnResult
 from modules.ai_runtime.service import ChatService
 from modules.conversations.repository import ConversationNotFoundError, ConversationRepository
 from modules.identity.principal import Principal
+from modules.llm_gateway.policy import allowed_models, is_model_allowed
 from modules.model_gateway.exceptions import (
     ModelGatewayError,
     ProviderAuthenticationError,
@@ -33,14 +35,42 @@ from modules.usage.schemas import BudgetStatus, FeedbackInput, FeedbackResponse
 router = APIRouter(prefix="/api/v1/chat", tags=["chat"])
 
 
+def _guard_mutating_tools(payload: ChatTurnInput, principal: Principal) -> None:
+    """Enabling mutating tools changes the host, so it is an operator decision.
+
+    The flag arrives in the request body, so trusting it as-is would let any member run
+    shell commands or write skill files.
+    """
+    if payload.allow_mutating_tools:
+        require_admin_role(principal, action="Enabling mutating tools")
+
+
+async def _enforce_model_policy(
+    payload: ChatTurnInput,
+    session: AsyncSession,
+    principal: Principal,
+) -> None:
+    """Refuse a model outside the tenant allowlist before any tokens are billed."""
+    allowed = await allowed_models(session, principal.tenant_id)
+    if not is_model_allowed(payload.model, allowed):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The requested model is not allowed by tenant policy.",
+        )
+
+
 @router.post("", response_model=ChatTurnResult)
 async def create_chat_turn(
     payload: ChatTurnInput,
     chat_service: Annotated[ChatService, Depends(get_chat_service)],
     budget: Annotated[BudgetStatus, Depends(require_budget)],
+    principal: Annotated[Principal, Depends(get_principal)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> ChatTurnResult:
     """Execute a single or multi-turn conversational request."""
     del budget  # The dependency only exists to reject exhausted tenants.
+    _guard_mutating_tools(payload, principal)
+    await _enforce_model_policy(payload, session, principal)
     try:
         return await chat_service.execute_turn(payload)
     except ConversationNotFoundError as exc:
@@ -77,6 +107,8 @@ async def stream_chat_turn(
     service_factory: Annotated[ChatServiceFactory, Depends(get_chat_service_factory)],
     recorder: Annotated[UsageRecorder, Depends(get_usage_recorder)],
     budget: Annotated[BudgetStatus, Depends(require_budget)],
+    principal: Annotated[Principal, Depends(get_principal)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> StreamingResponse:
     """Stream conversational chunks over Server-Sent Events and persist the turn.
 
@@ -84,6 +116,8 @@ async def stream_chat_turn(
     closed by the time the response body is produced. If the reader disconnects (Stop), the
     answer text sent so far is saved with a "stopped" marker.
     """
+    _guard_mutating_tools(payload, principal)
+    await _enforce_model_policy(payload, session, principal)
 
     async def _events() -> AsyncIterator[str]:
         async with get_session_factory(request)() as session:

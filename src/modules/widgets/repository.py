@@ -36,9 +36,13 @@ def _extract_hostname(origin: str) -> str:
 
 
 def is_origin_allowed(origin: str | None, allowed_domains: list[str]) -> bool:
-    """Validate request Origin/Referer hostname against widget allowed_domains."""
+    """Validate request Origin/Referer hostname against widget allowed_domains.
+
+    Fails closed: a widget with no domains configured answers nobody, so a forgotten
+    setting cannot let any site spend the tenant's token budget.
+    """
     if not allowed_domains:
-        return True
+        return False
     if not origin:
         return False
 

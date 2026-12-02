@@ -91,13 +91,6 @@ class KeyResolver:
         await self._session.flush()
         return record
 
-    async def mark_invalid(self, key_id: str) -> None:
-        stmt = select(ProviderKey).where(ProviderKey.id == key_id)
-        record = (await self._session.execute(stmt)).scalar_one_or_none()
-        if record is not None:
-            record.status = "invalid"
-            await self._session.flush()
-
     async def resolve(
         self,
         *,

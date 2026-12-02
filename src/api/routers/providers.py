@@ -5,6 +5,7 @@ Google Gemini, or Custom), the model, an API key, and an optional base URL for
 self-hosted endpoints. Raw API keys are never returned by the API.
 """
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -13,7 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.dependencies import get_db_session, get_principal, get_settings
 from core.config.settings import Settings
+from core.netguard import UnresolvableHostError
 from modules.identity.principal import Principal
+from modules.llm_gateway.ssrf import SSRFBlockedError, validate_custom_base_url
 from modules.providers.catalog import (
     ModelCatalog,
     ModelOption,
@@ -24,9 +27,12 @@ from modules.providers.catalog import (
 from modules.providers.directory import DIRECTORY_VENDOR_PREFIXES, fetch_directory_models
 from modules.settings.models import ProviderSetting
 from modules.settings.profile_repo import (
+    ProfileSecretUnavailableError,
     ProviderProfileIn,
     ProviderProfileOut,
     ProviderProfileRepository,
+    legacy_profile_secret,
+    profile_secret,
 )
 from modules.settings.repository import ProviderSettingRepository
 from modules.settings.schemas import (
@@ -46,6 +52,32 @@ def _get_repository(
     principal: Annotated[Principal, Depends(get_principal)],
 ) -> ProviderSettingRepository:
     return ProviderSettingRepository(session=session)
+
+
+async def _reject_unsafe_base_url(base_url: str | None, settings: Settings) -> None:
+    """Refuse a caller-supplied endpoint that could reach the host's own network.
+
+    Every endpoint that accepts a base URL funnels through here, so a private range cannot
+    be blocked on one path and reachable on another. Resolution runs off the event loop
+    because it is a synchronous DNS lookup of a host we do not control.
+    """
+    if not base_url or not base_url.strip():
+        return
+    try:
+        await asyncio.to_thread(
+            validate_custom_base_url,
+            base_url,
+            allow_local=settings.gateway_allow_local_endpoints,
+        )
+    except UnresolvableHostError:
+        # A typo or an offline host is a connection problem the probe reports honestly;
+        # only an address policy violation is refused here.
+        return
+    except SSRFBlockedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Base URL is not allowed: {exc}",
+        ) from exc
 
 
 def _to_out(record: ProviderSetting) -> ProviderSettingOut:
@@ -68,7 +100,8 @@ async def list_provider_models(
     request: Request,
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ModelCatalog:
-    """List the models a provider publishes, free ones first, for the settings picker."""
+    """List the models a provider publishes, for the settings picker."""
+    await _reject_unsafe_base_url(payload.base_url, settings)
     server_base = resolve_base_url("custom", None, settings.llm_base_url)
     server_key = settings.llm_api_key.get_secret_value() if settings.llm_api_key else None
     base_url = resolve_base_url(payload.provider, payload.base_url, settings.llm_base_url)
@@ -155,6 +188,7 @@ async def test_provider_connection(
     payload: ProviderSettingIn,
     request: Request,
     repo: Annotated[ProviderSettingRepository, Depends(_get_repository)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> ConnectionCheckOut:
     """Probe the configured provider endpoint without persisting anything.
 
@@ -163,6 +197,7 @@ async def test_provider_connection(
     """
     started = datetime.now(UTC)
 
+    await _reject_unsafe_base_url(payload.base_url, settings)
     base_url = resolve_base_url(payload.provider, payload.base_url, "")
     if not base_url:
         return ConnectionCheckOut(
@@ -247,8 +282,11 @@ async def list_provider_profiles(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> list[ProviderProfileOut]:
     """List all saved AI provider API profiles for the current user."""
-    secret = settings.llm_api_key.get_secret_value() if settings.llm_api_key else "vektor-local"
-    repo = ProviderProfileRepository(session, app_secret=secret)
+    repo = ProviderProfileRepository(
+        session,
+        app_secret=profile_secret(settings),
+        legacy_secret=legacy_profile_secret(settings),
+    )
     return await repo.list_profiles(tenant_id=principal.tenant_id, user_id=principal.user_id)
 
 
@@ -260,13 +298,22 @@ async def create_provider_profile(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ProviderProfileOut:
     """Save an additional AI provider API profile for multi-API model switching."""
-    secret = settings.llm_api_key.get_secret_value() if settings.llm_api_key else "vektor-local"
-    repo = ProviderProfileRepository(session, app_secret=secret)
-    created = await repo.create_profile(
-        tenant_id=principal.tenant_id,
-        user_id=principal.user_id,
-        payload=payload,
+    await _reject_unsafe_base_url(payload.base_url, settings)
+    repo = ProviderProfileRepository(
+        session,
+        app_secret=profile_secret(settings),
+        legacy_secret=legacy_profile_secret(settings),
     )
+    try:
+        created = await repo.create_profile(
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id,
+            payload=payload,
+        )
+    except ProfileSecretUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
     await session.commit()
     return created
 
@@ -279,8 +326,11 @@ async def delete_provider_profile(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> None:
     """Delete a saved AI provider API profile."""
-    secret = settings.llm_api_key.get_secret_value() if settings.llm_api_key else "vektor-local"
-    repo = ProviderProfileRepository(session, app_secret=secret)
+    repo = ProviderProfileRepository(
+        session,
+        app_secret=profile_secret(settings),
+        legacy_secret=legacy_profile_secret(settings),
+    )
     deleted = await repo.delete_profile(
         profile_id=profile_id,
         tenant_id=principal.tenant_id,
@@ -300,8 +350,11 @@ async def list_profile_models(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ModelCatalog:
     """Fetch live models for a saved API profile without exposing its key to the browser."""
-    secret = settings.llm_api_key.get_secret_value() if settings.llm_api_key else "vektor-local"
-    repo = ProviderProfileRepository(session, app_secret=secret)
+    repo = ProviderProfileRepository(
+        session,
+        app_secret=profile_secret(settings),
+        legacy_secret=legacy_profile_secret(settings),
+    )
     record = await repo.get_profile(
         profile_id=profile_id,
         tenant_id=principal.tenant_id,
@@ -310,9 +363,14 @@ async def list_profile_models(
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile not found.")
     base_url = resolve_base_url(record.provider, record.base_url, settings.llm_base_url)
-    api_key = repo.decrypt_key(record) or (
-        settings.llm_api_key.get_secret_value() if settings.llm_api_key else None
-    )
+    try:
+        api_key = repo.decrypt_key(record) or (
+            settings.llm_api_key.get_secret_value() if settings.llm_api_key else None
+        )
+    except ProfileSecretUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
     http_client = getattr(request.app.state, "http_client", None)
     try:
         models = await fetch_provider_models(

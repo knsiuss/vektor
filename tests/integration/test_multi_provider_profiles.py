@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import httpx
+from pydantic import SecretStr
 
 from api.main import create_app
 from core.config.settings import Settings
@@ -13,6 +14,9 @@ async def test_multi_provider_profiles_crud_and_secret_redaction(tmp_path: Path)
         app_env="development",
         database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
         llm_embedding_model="local",
+        # Saved provider keys are sealed with a deployment key; without one the API
+        # refuses to store them (see tests/unit/test_secret_at_rest.py).
+        kms_master_key=SecretStr("test-kms-master-key"),
     )
     app = create_app(settings)
 

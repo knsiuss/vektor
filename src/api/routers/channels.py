@@ -10,7 +10,11 @@ from core.config.settings import Settings
 from modules.channels.models import ChannelConnector
 from modules.channels.repository import ChannelNotFoundError, ChannelRepository
 from modules.channels.schemas import ChannelCreate, ChannelResponse
-from modules.channels.security import decrypt_channel_config
+from modules.channels.security import (
+    ChannelSecretUnavailableError,
+    channel_master_key,
+    decrypt_channel_config,
+)
 from modules.identity.principal import Principal
 
 router = APIRouter(prefix="/api/v1/channels", tags=["channels"])
@@ -18,10 +22,6 @@ router = APIRouter(prefix="/api/v1/channels", tags=["channels"])
 
 class TelegramSetupIn(BaseModel):
     public_base_url: HttpUrl
-
-
-def _master_key(settings: Settings) -> str:
-    return settings.kms_master_key.get_secret_value() if settings.kms_master_key else ""
 
 
 def _webhook_path(connector: ChannelConnector) -> str:
@@ -56,11 +56,16 @@ async def create_channel(
     principal: Annotated[Principal, Depends(get_principal)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ChannelResponse:
-    connector = await ChannelRepository(session).create(
-        principal.tenant_id,
-        payload,
-        master_key=_master_key(settings),
-    )
+    try:
+        connector = await ChannelRepository(session).create(
+            principal.tenant_id,
+            payload,
+            master_key=channel_master_key(settings),
+        )
+    except ChannelSecretUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
     return _to_response(connector)
 
 
@@ -95,7 +100,7 @@ async def setup_telegram_webhook(
 
     cfg = decrypt_channel_config(
         connector.config,
-        master_key=_master_key(settings),
+        master_key=channel_master_key(settings),
         tenant_id=connector.tenant_id,
         connector_id=connector.id,
     )

@@ -1,23 +1,13 @@
 import type { ProviderModel } from "./types";
 
-export type ModelFilter = {
-  query: string;
-  freeOnly: boolean;
-};
-
-/** Search across id and display name; `freeOnly` keeps models the provider priced at zero. */
-export function filterModels(models: ProviderModel[], filter: ModelFilter): ProviderModel[] {
-  const query = filter.query.trim().toLowerCase();
-  return models.filter((model) => {
-    if (filter.freeOnly && model.is_free !== true) return false;
-    if (!query) return true;
-    return model.id.toLowerCase().includes(query) || model.name.toLowerCase().includes(query);
-  });
-}
-
-/** True when the provider published at least one model it considers free. */
-export function hasFreeModels(models: ProviderModel[]): boolean {
-  return models.some((model) => model.is_free === true);
+/** Search across id and display name. */
+export function filterModels(models: ProviderModel[], query: string): ProviderModel[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return models;
+  return models.filter(
+    (model) =>
+      model.id.toLowerCase().includes(needle) || model.name.toLowerCase().includes(needle),
+  );
 }
 
 /** 128000 -> "128k", 2000000 -> "2M", unknown -> "—". */
@@ -37,7 +27,7 @@ export function formatPrice(value: number | null): string {
 
 /**
  * Curated fallback when a provider cannot be listed (no key, offline, unsupported endpoint).
- * Used only to keep the picker usable; entries carry no pricing claim.
+ * Used only to keep the picker usable.
  */
 export const FALLBACK_MODELS: Record<string, string[]> = {
   openai: ["openai/gpt-6.2-astra", "openai/gpt-6.2-sol", "openai/gpt-6.1-terra-pro"],
@@ -55,9 +45,6 @@ export function fallbackModels(provider: string): ProviderModel[] {
     id,
     name: id,
     context_length: null,
-    prompt_price_per_million: null,
-    completion_price_per_million: null,
-    is_free: id.endsWith(":free") ? true : null,
   }));
 }
 
@@ -72,24 +59,6 @@ export function cleanModelName(model: ProviderModel): string {
   if (vendor === vendorSlug || vendor.startsWith(vendorSlug)) return raw.slice(separator + 2);
   return raw;
 }
-
-export type ModelGroup = { key: "free" | "paid" | "unknown"; label: string; models: ProviderModel[] };
-
-/** Split a list into free / paid / unpublished-pricing groups, preserving order. */
-export function groupModels(models: ProviderModel[]): ModelGroup[] {
-  const groups: ModelGroup[] = [
-    { key: "free", label: "Free", models: [] },
-    { key: "paid", label: "Paid", models: [] },
-    { key: "unknown", label: "Pricing not published", models: [] },
-  ];
-  models.forEach((model) => {
-    if (model.is_free === true) groups[0].models.push(model);
-    else if (model.is_free === false) groups[1].models.push(model);
-    else groups[2].models.push(model);
-  });
-  return groups.filter((group) => group.models.length > 0);
-}
-
 
 /** Compact label for footers: "liquid/lfm-3-1.7b:free" -> "lfm-3-1.7b". */
 export function shortModelName(modelId: string | null | undefined): string {

@@ -29,6 +29,11 @@ class ToolRegistry:
         """Register an executable tool under its unique name."""
         self._tools[definition.name] = RegisteredTool(definition=definition, handler=handler)
 
+    def risk_level_of(self, tool_name: str) -> str | None:
+        """Risk tier of a registered tool, or None when it is not allowlisted."""
+        entry = self._tools.get(tool_name)
+        return entry.definition.risk_level if entry is not None else None
+
     def list_definitions(self, *, include_mutating: bool = False) -> list[ToolDefinition]:
         """Return tool schemas visible to the model for the current permission scope."""
         return [

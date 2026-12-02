@@ -141,7 +141,9 @@ async def _app() -> AsyncIterator[tuple[httpx.AsyncClient, FastAPI, dict[str, st
 async def test_chat_call_is_metered_per_user() -> None:
     """Verify a chat turn writes one usage event for the caller and nobody else."""
     async with _app() as (client, _app_, keys):
-        chat = await client.post("/api/v1/chat", json={"message": "hello"}, headers=_h(keys["alice"]))
+        chat = await client.post(
+            "/api/v1/chat", json={"message": "hello"}, headers=_h(keys["alice"])
+        )
         alice = await client.get("/api/v1/usage/breakdown", headers=_h(keys["alice"]))
         bob = await client.get("/api/v1/usage/breakdown", headers=_h(keys["bob"]))
 

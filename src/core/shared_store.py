@@ -1,4 +1,6 @@
+import threading
 import time
+from collections import OrderedDict
 from typing import Protocol
 
 
@@ -11,25 +13,34 @@ class KeyValueTTLStore(Protocol):
 
 
 class InMemoryTTLStore:
-    """Bounded in-memory TTL store for single-process development and tests."""
+    """Bounded in-memory TTL store for single-process development and tests.
+
+    Entries are kept in insertion order, which is also expiry order when every caller
+    uses the same TTL (the webhook deduplicator does). Pruning therefore walks the head
+    only, so a flood of events cannot turn each insert into a full-table scan.
+    """
 
     def __init__(self, max_entries: int = 5000) -> None:
-        self._max_entries = max_entries
-        self._seen: dict[str, float] = {}
+        self._max_entries = max(1, max_entries)
+        self._seen: OrderedDict[str, float] = OrderedDict()
+        self._lock = threading.Lock()
 
-    def _prune(self, now: float) -> None:
-        expired = [k for k, exp in self._seen.items() if exp <= now]
-        for k in expired:
-            self._seen.pop(k, None)
-        if len(self._seen) > self._max_entries:
-            oldest = sorted(self._seen.items(), key=lambda item: item[1])
-            for k, _ in oldest[: len(self._seen) - self._max_entries]:
-                self._seen.pop(k, None)
+    def _drop_expired(self, now: float) -> None:
+        while self._seen:
+            item = next(iter(self._seen.items()))
+            if item[1] > now:
+                return
+            self._seen.popitem(last=False)
 
     def set_if_absent(self, key: str, ttl_seconds: float) -> bool:
         now = time.monotonic()
-        self._prune(now)
-        if key in self._seen and self._seen[key] > now:
-            return False
-        self._seen[key] = now + ttl_seconds
-        return True
+        with self._lock:
+            self._drop_expired(now)
+            expires = self._seen.get(key)
+            if expires is not None and expires > now:
+                return False
+            self._seen[key] = now + ttl_seconds
+            self._seen.move_to_end(key)
+            while len(self._seen) > self._max_entries:
+                self._seen.popitem(last=False)
+            return True

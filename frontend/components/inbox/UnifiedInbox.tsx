@@ -1,6 +1,8 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 
 interface InboxSession {
   id: string;
@@ -152,9 +154,9 @@ export function UnifiedInbox() {
               {messages.map((m) => (
                 <div
                   key={m.id}
-                  className={`ops-bubble ${m.role === "user" ? "ops-bubble-user" : "ops-bubble-agent"}`}
+                  className={`ops-bubble ops-md-bubble ${m.role === "user" ? "ops-bubble-user" : "ops-bubble-agent"}`}
                 >
-                  {m.content}
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.content}</ReactMarkdown>
                   {m.provider === "human" && (
                     <div style={{ marginTop: 6, textAlign: "right" }}>
                       <button

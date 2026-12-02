@@ -197,7 +197,7 @@ def sign_state(
 
 def verify_state(
     state: str, expected_provider: str, secret: str, *, now: float | None = None
-) -> dict:
+) -> dict[str, object]:
     """Validate the state and return its payload (provider, origin, issued-at)."""
     encoded, _, signature = state.partition(".")
     if not encoded or not signature:
@@ -206,13 +206,16 @@ def verify_state(
     if not hmac.compare_digest(signature, expected):
         raise OAuthError("Login state signature is invalid.")
     try:
-        payload = json.loads(base64.urlsafe_b64decode(encoded.encode()).decode())
+        raw = json.loads(base64.urlsafe_b64decode(encoded.encode()).decode())
     except (ValueError, TypeError) as exc:
         raise OAuthError("Login state is malformed.") from exc
+    if not isinstance(raw, dict):
+        raise OAuthError("Login state is malformed.")
+    payload: dict[str, object] = raw
     if payload.get("p") != expected_provider:
         raise OAuthError("Login state was issued for another provider.")
     issued = payload.get("t")
     current = now if now is not None else time.time()
-    if not isinstance(issued, (int, float)) or current - issued > STATE_TTL_SECONDS:
+    if not isinstance(issued, (int, float)) or abs(current - issued) > STATE_TTL_SECONDS:
         raise OAuthError("Login state has expired.")
     return payload

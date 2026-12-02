@@ -44,6 +44,7 @@ from api.security import (
     build_unauthorized_response,
     extract_presented_api_key,
 )
+from api.security_headers import security_headers_middleware
 from core.config.settings import Settings, get_settings
 from core.database import create_engine, create_session_factory, init_db
 from modules.approvals import models as _approvals_models  # noqa: F401
@@ -106,6 +107,21 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         await engine.dispose()
 
 
+def _client_ip(request: Request) -> str:
+    """Identify the caller for rate limiting without trusting a spoofable header."""
+    return request.client.host if request.client else "unknown"
+
+
+def _public_widget_key(path: str) -> str | None:
+    """Return the widget public key from /api/v1/public/widgets/{key}/..., if present."""
+    prefix = "/api/v1/public/widgets/"
+    if not path.startswith(prefix):
+        return None
+    remainder = path[len(prefix) :]
+    key = remainder.split("/", 1)[0]
+    return key or None
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Create and configure the Vektor FastAPI application instance."""
     resolved_settings = settings or get_settings()
@@ -132,18 +148,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     application.state.settings = resolved_settings
 
-    cors_origins = [o.strip() for o in resolved_settings.cors_origins.split(",") if o.strip()]
-    if cors_origins:
-        from fastapi.middleware.cors import CORSMiddleware
-
-        application.add_middleware(
-            CORSMiddleware,
-            allow_origins=cors_origins,
-            allow_credentials=True,
-            allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-            allow_headers=["authorization", "content-type", "x-api-key", "x-vektor-backend"],
-        )
-
     @application.middleware("http")
     async def security_and_rate_limit_middleware(
         request: Request,
@@ -159,6 +163,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             path.startswith("/api/v1/auth/")
             and (path.endswith("/start") or path.endswith("/callback"))
         ):
+            # Anonymous by design, but still cheap to flood: the per-IP bucket keeps an
+            # unauthenticated caller on the same footing as everyone else.
+            decision = limiter.check(f"auth:{_client_ip(request)}")
+            if not decision.allowed:
+                return build_rate_limited_response(decision)
             return await call_next(request)
 
         if path.startswith("/api/v1/public/"):
@@ -173,10 +182,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if request.method == "OPTIONS":
                 return Response(status_code=204, headers=cors_headers)
 
-            client_ip = request.client.host if request.client else "unknown"
-            decision = limiter.check(f"public:{client_ip}")
+            decision = limiter.check(f"public:{_client_ip(request)}")
             if not decision.allowed:
                 return build_rate_limited_response(decision)
+            public_key = _public_widget_key(path)
+            if public_key is not None:
+                widget_decision = limiter.check(f"public-key:{public_key}")
+                if not widget_decision.allowed:
+                    return build_rate_limited_response(widget_decision)
             response = await call_next(request)
             for key, value in cors_headers.items():
                 response.headers[key] = value
@@ -187,7 +200,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         bearer_jwt = extract_bearer_jwt(request)
         if bearer_jwt is not None:
-            principal = verify_supabase_jwt(bearer_jwt)
+            principal = verify_supabase_jwt(
+                bearer_jwt,
+                secret=(
+                    resolved_settings.supabase_jwt_secret.get_secret_value()
+                    if resolved_settings.supabase_jwt_secret
+                    else None
+                ),
+                supabase_url=resolved_settings.supabase_url,
+            )
         else:
             presented_key = extract_presented_api_key(request)
             principal = await resolve_principal(
@@ -213,6 +234,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return response
 
     application.middleware("http")(request_context_middleware)
+    application.middleware("http")(security_headers_middleware)
+    cors_origins = [o.strip() for o in resolved_settings.cors_origins.split(",") if o.strip()]
+    # Added last so it is the outermost layer: security rejections must still carry
+    # CORS headers, otherwise the browser reports an opaque network error instead of 401.
+    if cors_origins:
+        from fastapi.middleware.cors import CORSMiddleware
+
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_credentials=True,
+            allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+            allow_headers=["authorization", "content-type", "x-api-key", "x-vektor-backend"],
+        )
+
     application.include_router(auth_router.router)
     application.include_router(prompts.router)
     application.include_router(chat.router)

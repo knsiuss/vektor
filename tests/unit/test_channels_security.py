@@ -24,7 +24,7 @@ def test_encrypt_and_decrypt_channel_config_roundtrip() -> None:
         tenant_id="tenant-1",
         connector_id="conn-1",
     )
-    assert encrypted["bot_token"].startswith("enc:v1:")
+    assert encrypted["bot_token"].startswith("enc:v2:")
     assert "ABCDEF_secret_token_value" not in encrypted["bot_token"]
     assert encrypted["verify_token"] == "plain-verify"
 

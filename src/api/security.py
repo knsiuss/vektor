@@ -1,11 +1,13 @@
-import hashlib
 import hmac
+import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 
-from fastapi import Request, status
+from fastapi import HTTPException, Request, status
 from fastapi.responses import JSONResponse
+
+from modules.identity.principal import Principal
 
 
 @dataclass(frozen=True)
@@ -19,39 +21,60 @@ class RateLimitDecision:
 
 
 class SlidingWindowRateLimiter:
-    """Thread-safe in-memory per-client sliding-window rate limiter."""
+    """Per-client sliding-window rate limiter, safe across threads.
 
-    def __init__(self, *, max_requests: int, window_seconds: int = 60) -> None:
+    The middleware runs on both the event loop and the threadpool, so the bucket map is
+    guarded, and it is bounded: an attacker rotating client keys must not be able to grow
+    it without limit.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_requests: int,
+        window_seconds: int = 60,
+        max_buckets: int = 10_000,
+    ) -> None:
         self._max_requests = max_requests
         self._window_seconds = window_seconds
-        self._buckets: dict[str, deque[float]] = {}
+        self._max_buckets = max(1, max_buckets)
+        self._buckets: OrderedDict[str, deque[float]] = OrderedDict()
+        self._lock = threading.Lock()
 
     def check(self, client_key: str) -> RateLimitDecision:
         now = time.monotonic()
         cutoff = now - self._window_seconds
-        bucket = self._buckets.setdefault(client_key, deque())
+        with self._lock:
+            bucket = self._buckets.get(client_key)
+            if bucket is None:
+                bucket = deque()
+                self._buckets[client_key] = bucket
+                while len(self._buckets) > self._max_buckets:
+                    self._buckets.popitem(last=False)
+            else:
+                self._buckets.move_to_end(client_key)
 
-        while bucket and bucket[0] <= cutoff:
-            bucket.popleft()
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
 
-        if len(bucket) >= self._max_requests:
-            oldest = bucket[0]
-            reset_after = max(1, int((oldest + self._window_seconds) - now))
+            if len(bucket) >= self._max_requests:
+                oldest = bucket[0]
+                reset_after = max(1, int((oldest + self._window_seconds) - now))
+                return RateLimitDecision(
+                    allowed=False,
+                    limit=self._max_requests,
+                    remaining=0,
+                    reset_seconds=reset_after,
+                )
+
+            bucket.append(now)
+            remaining = max(0, self._max_requests - len(bucket))
             return RateLimitDecision(
-                allowed=False,
+                allowed=True,
                 limit=self._max_requests,
-                remaining=0,
-                reset_seconds=reset_after,
+                remaining=remaining,
+                reset_seconds=self._window_seconds,
             )
-
-        bucket.append(now)
-        remaining = max(0, self._max_requests - len(bucket))
-        return RateLimitDecision(
-            allowed=True,
-            limit=self._max_requests,
-            remaining=remaining,
-            reset_seconds=self._window_seconds,
-        )
 
 
 def extract_presented_api_key(request: Request) -> str | None:
@@ -87,13 +110,17 @@ def verify_api_key(
     return matched
 
 
-def derive_rate_limit_subject(request: Request, presented_key: str | None) -> str:
-    """Identify caller by hashed API key if present, otherwise client IP address."""
-    if presented_key:
-        digest = hashlib.sha256(presented_key.encode("utf-8")).hexdigest()[:16]
-        return f"key:{digest}"
-    client_host = request.client.host if request.client else "unknown"
-    return f"ip:{client_host}"
+def require_admin_role(principal: Principal, *, action: str) -> None:
+    """Refuse an operator-level action for a non-admin caller.
+
+    Several request-body fields and endpoints hand the caller write access to the host, so
+    the role check has to live in one place rather than at each call site.
+    """
+    if not principal.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"{action} requires the admin role.",
+        )
 
 
 def build_unauthorized_response() -> JSONResponse:

@@ -139,7 +139,9 @@ async def login_callback(
     origin = settings.public_frontend_url.rstrip("/")
     try:
         payload = verify_state(state, name, _session_secret(settings))
-        if cookie_state and not _same(state, cookie_state):
+        # Without this binding any signed state is replayable into another browser's
+        # session (login CSRF / session fixation), so a missing cookie is a failure.
+        if not cookie_state or not _same(state, cookie_state):
             raise OAuthError("Login state does not match this browser.")
         state_origin = payload.get("o")
         if isinstance(state_origin, str) and state_origin.rstrip("/") in _allowed_origins(settings):

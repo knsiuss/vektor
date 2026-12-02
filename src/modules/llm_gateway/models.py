@@ -1,18 +1,10 @@
-from datetime import UTC, datetime
-from uuid import uuid4
+from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Float, Index, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from core.database import Base
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _new_uuid() -> str:
-    return str(uuid4())
+from core.models import new_uuid, utc_now
 
 
 class TenantPolicy(Base):
@@ -28,8 +20,8 @@ class TenantPolicy(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        default=_utc_now,
-        onupdate=_utc_now,
+        default=utc_now,
+        onupdate=utc_now,
     )
 
 
@@ -42,7 +34,7 @@ class ProviderKey(Base):
         Index("ix_provider_keys_tenant_fp", "tenant_id", "fingerprint"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
     provider: Mapped[str] = mapped_column(String(32), nullable=False)
     label: Mapped[str] = mapped_column(String(80), nullable=False, default="Default")
@@ -55,12 +47,12 @@ class ProviderKey(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        default=_utc_now,
+        default=utc_now,
     )
 
 
 class ModelRegistryEntry(Base):
-    """Versioned model capabilities, support tier, and pricing per 1M tokens (micro-USD)."""
+    """Versioned model capabilities and support tier."""
 
     __tablename__ = "model_registry"
 
@@ -69,14 +61,10 @@ class ModelRegistryEntry(Base):
     tier: Mapped[str] = mapped_column(String(24), nullable=False, default="standard")
     context_window: Mapped[int] = mapped_column(Integer, nullable=False, default=128000)
     caps_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
-    price_in_micros: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
-    price_out_micros: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
-    price_cache_write_micros: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
-    price_cache_read_micros: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     effective_from: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        default=_utc_now,
+        default=utc_now,
     )
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="verified")
     eval_score: Mapped[float | None] = mapped_column(Float, nullable=True)

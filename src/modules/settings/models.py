@@ -5,21 +5,13 @@ Google Gemini, Custom), the model to use, an API key (hash only), an optional ba
 URL for self-hosted/custom endpoints, and the last connection check result.
 """
 
-from datetime import UTC, datetime
-from uuid import uuid4
+from datetime import datetime
 
 from sqlalchemy import DateTime, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from core.database import Base
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _new_uuid() -> str:
-    return str(uuid4())
+from core.models import new_uuid, utc_now
 
 
 class ProviderSetting(Base):
@@ -27,7 +19,7 @@ class ProviderSetting(Base):
 
     __tablename__ = "provider_settings"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     user_id: Mapped[str] = mapped_column(String(128), nullable=False)
 
@@ -46,8 +38,8 @@ class ProviderSetting(Base):
     latency_ms: Mapped[int | None] = mapped_column(nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utc_now
+        DateTime(timezone=True), nullable=False, default=utc_now
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utc_now, onupdate=_utc_now
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
     )

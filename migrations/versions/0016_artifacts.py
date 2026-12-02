@@ -5,18 +5,29 @@ Revises: 43d9721ac8ef
 Create Date: 2026-11-24 13:20:00.000000
 """
 
-from typing import Sequence, Union
+from collections.abc import Sequence
 
 import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0016_artifacts"
-down_revision: Union[str, Sequence[str], None] = "43d9721ac8ef"
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | Sequence[str] | None = "43d9721ac8ef"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    inspector = sa.inspect(op.get_bind())
+    if inspector.has_table("artifacts") and inspector.has_table("artifact_versions"):
+        # Provisioned out-of-band (metadata.create_all); keep the migration re-runnable.
+        return
+    if not inspector.has_table("artifacts"):
+        _create_artifacts()
+    if not inspector.has_table("artifact_versions"):
+        _create_artifact_versions()
+
+
+def _create_artifacts() -> None:
     op.create_table(
         "artifacts",
         sa.Column("id", sa.String(length=36), nullable=False),
@@ -37,6 +48,9 @@ def upgrade() -> None:
         ["tenant_id", "user_id", "conversation_id"],
         unique=False,
     )
+
+
+def _create_artifact_versions() -> None:
     op.create_table(
         "artifact_versions",
         sa.Column("id", sa.String(length=36), nullable=False),

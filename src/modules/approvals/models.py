@@ -1,19 +1,11 @@
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
-from uuid import uuid4
 
 from sqlalchemy import JSON, DateTime, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from core.database import Base
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _new_uuid() -> str:
-    return str(uuid4())
+from core.models import new_uuid, utc_now
 
 
 class ActionApproval(Base):
@@ -21,7 +13,7 @@ class ActionApproval(Base):
 
     __tablename__ = "action_approvals"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     conversation_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     tool_name: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -31,6 +23,6 @@ class ActionApproval(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        default=_utc_now,
+        default=utc_now,
     )
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

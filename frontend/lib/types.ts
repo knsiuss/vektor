@@ -247,9 +247,6 @@ export type ProviderModel = {
   id: string;
   name: string;
   context_length: number | null;
-  prompt_price_per_million: number | null;
-  completion_price_per_million: number | null;
-  is_free: boolean | null;
 };
 
 export type ModelCatalog = {

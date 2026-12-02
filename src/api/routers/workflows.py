@@ -62,6 +62,7 @@ def _build_runner(
     tool_registry = build_default_tool_registry(
         conversation_repo=conversation_repo,
         knowledge_repo=knowledge_repo,
+        tenant_id=principal.tenant_id,
     )
     return WorkflowRunner(
         session=session,

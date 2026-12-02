@@ -5,19 +5,58 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.dependencies import get_db_session, get_principal
-from modules.approvals.executor import ActionExecutionError, ActionExecutorRegistry
+from api.dependencies import get_db_session, get_embedding_provider, get_principal
+from api.security import require_admin_role
+from modules.approvals.executor import (
+    ActionExecutionError,
+    ActionExecutorRegistry,
+    registry_for_tools,
+)
 from modules.approvals.models import ActionApproval
 from modules.approvals.repository import (
     ApprovalNotFoundError,
     ApprovalRepository,
     ApprovalStateError,
 )
+from modules.conversations.repository import ConversationRepository
 from modules.identity.principal import Principal
+from modules.knowledge.repository import KnowledgeRepository
 from modules.llm_gateway.ssrf import SSRFBlockedError, validate_custom_base_url
+from modules.model_gateway.embeddings import EmbeddingProvider
+from modules.tools.builtins import build_default_tool_registry
 
 router = APIRouter(prefix="/api/v1/approvals", tags=["approvals"])
-_executor_registry = ActionExecutorRegistry()
+
+
+def get_action_executors(
+    request: Request,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    principal: Annotated[Principal, Depends(get_principal)],
+    embeddings: Annotated[EmbeddingProvider, Depends(get_embedding_provider)],
+) -> ActionExecutorRegistry:
+    """Build the approval executors for this caller's tenant.
+
+    The mutating tools come from the same registry the chat path uses, so a tool that is
+    not installed there cannot be run from an approval. Webhook delivery stays here: it
+    needs the app's egress client and its own SSRF check.
+    """
+    tools = build_default_tool_registry(
+        conversation_repo=ConversationRepository(session=session),
+        knowledge_repo=KnowledgeRepository(
+            session=session, embedding_provider=embeddings, principal=principal
+        ),
+        tenant_id=principal.tenant_id,
+    )
+    registry = registry_for_tools(tools)
+    http_client = request.app.state.http_client
+
+    async def _deliver_webhook(arguments: dict[str, Any]) -> dict[str, Any]:
+        url = validate_custom_base_url(str(arguments.get("url", "")), allow_local=False)
+        response = await http_client.post(url, json=arguments.get("body", {}), timeout=15.0)
+        return {"status": "delivered", "status_code": response.status_code}
+
+    registry.register("http_webhook", _deliver_webhook)
+    return registry
 
 
 class ApprovalCreateIn(BaseModel):
@@ -89,6 +128,7 @@ async def decide_approval(
     principal: Annotated[Principal, Depends(get_principal)],
 ) -> ApprovalOut:
     """Approve or reject a pending write-action draft."""
+    require_admin_role(principal, action="Approving an action")
     try:
         row = await ApprovalRepository(session).decide(
             approval_id,
@@ -106,21 +146,16 @@ async def decide_approval(
 @router.post("/{approval_id}/execute", response_model=ApprovalOut)
 async def execute_approval(
     approval_id: str,
-    request: Request,
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: Annotated[Principal, Depends(get_principal)],
+    executors: Annotated[ActionExecutorRegistry, Depends(get_action_executors)],
 ) -> ApprovalOut:
-    """Execute a previously approved write-action safely (SSRF-checked for webhooks)."""
+    """Execute a previously approved write-action draft."""
+    require_admin_role(principal, action="Executing an action")
     repo = ApprovalRepository(session)
     try:
         row = await repo.get_for_tenant(approval_id, principal.tenant_id)
-        if row.tool_name == "http_webhook":
-            url = str(row.arguments.get("url", ""))
-            safe_url = validate_custom_base_url(url, allow_local=False)
-            http_client = request.app.state.http_client
-            await http_client.post(safe_url, json=row.arguments.get("body", {}), timeout=15.0)
-        else:
-            await _executor_registry.execute(row)
+        await executors.execute(row)
         row = await repo.mark_executed(row)
     except ApprovalNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

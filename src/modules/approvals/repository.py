@@ -51,6 +51,34 @@ class ApprovalRepository:
         await self._session.refresh(row)
         return row
 
+    async def create_if_absent(
+        self,
+        *,
+        tenant_id: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+        conversation_id: str | None = None,
+    ) -> ActionApproval:
+        """Create a draft unless the same call is already waiting for a decision."""
+        stmt = select(ActionApproval).where(
+            ActionApproval.tenant_id == tenant_id,
+            ActionApproval.tool_name == tool_name,
+            ActionApproval.status == "pending",
+        )
+        if conversation_id is None:
+            stmt = stmt.where(ActionApproval.conversation_id.is_(None))
+        else:
+            stmt = stmt.where(ActionApproval.conversation_id == conversation_id)
+        for row in (await self._session.execute(stmt)).scalars().all():
+            if row.arguments == arguments:
+                return row
+        return await self.create(
+            tenant_id=tenant_id,
+            tool_name=tool_name,
+            arguments=arguments,
+            conversation_id=conversation_id,
+        )
+
     async def list_for_tenant(
         self,
         tenant_id: str,

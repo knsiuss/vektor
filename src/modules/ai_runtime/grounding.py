@@ -16,7 +16,8 @@ _ERROR_CODE_RE = re.compile(
     r"\b(?:ERR_[A-Z0-9_]+|ORA-\d{4,5}|INC-\d{4,}|SQLSTATE\s+[A-Z0-9]{5})\b"
 )
 _DOC_FILE_EXTS = (
-    ".md", ".pdf", ".docx", ".txt", ".csv", ".json", ".yaml", ".yml", ".log", ".png", ".jpg", ".jpeg", ".webp"
+    ".md", ".pdf", ".docx", ".txt", ".csv", ".json",
+    ".yaml", ".yml", ".log", ".png", ".jpg", ".jpeg", ".webp",
 )
 
 
@@ -37,7 +38,7 @@ def verify_grounding(
     citations: Sequence[RetrievedChunk],
     tool_outputs: Sequence[str] = (),
 ) -> GroundingReport:
-    """Verify bracketed [n] citations and check ops commands, hosts, and error codes against context."""
+    """Check bracketed [n] citations and ops commands, hosts and error codes for grounding."""
     prose_only = _FENCE_RE.sub(" ", reply)
     max_index = len(citations)
 
@@ -57,7 +58,11 @@ def verify_grounding(
     has_context_without_citations = bool(document_citations) and not cited_indices
 
     haystack = "\n".join(
-        [*(chunk.content for chunk in citations), *(chunk.document_title for chunk in citations), *tool_outputs]
+        [
+            *(chunk.content for chunk in citations),
+            *(chunk.document_title for chunk in citations),
+            *tool_outputs,
+        ]
     ).lower()
 
     candidates: list[str] = []
@@ -95,7 +100,9 @@ def verify_grounding(
         warnings.append(f"Response referenced non-existent citation index(es): {bad}.")
     if ungrounded_tokens:
         listed = ", ".join(ungrounded_tokens[:6])
-        warnings.append(f"Potentially ungrounded tokens not found in documents or tool outputs: {listed}.")
+        warnings.append(
+            f"Potentially ungrounded tokens not found in documents or tool outputs: {listed}."
+        )
 
     return GroundingReport(
         cited_indices=cited_indices,

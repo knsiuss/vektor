@@ -10,6 +10,9 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 _SECRET_PATTERN = re.compile(r"\b(?:sk|vk|pa|rk)-[A-Za-z0-9_-]{12,}\b")
 
 
+VALUE_PREFIX = "enc:v2:"
+
+
 @dataclass(frozen=True, slots=True)
 class EncryptedKey:
     """Envelope-encrypted API key bundle safe for database persistence."""
@@ -32,6 +35,23 @@ def compute_fingerprint(plaintext: str, *, master_key: str) -> str:
     return hmac.new(kek, plaintext.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def _seal(plaintext: str, *, master_key: str, tenant_id: str, key_id: str) -> tuple[str, str]:
+    """Encrypt one value; returns (wrapped_dek, ciphertext), both base64url."""
+    kek = _derive_kek(master_key)
+    dek = os.urandom(32)
+    aad = f"{tenant_id}:{key_id}".encode()
+
+    dek_nonce = os.urandom(12)
+    wrapped = dek_nonce + AESGCM(kek).encrypt(dek_nonce, dek, aad)
+
+    key_nonce = os.urandom(12)
+    cipher = key_nonce + AESGCM(dek).encrypt(key_nonce, plaintext.encode("utf-8"), aad)
+    return (
+        base64.urlsafe_b64encode(wrapped).decode("ascii"),
+        base64.urlsafe_b64encode(cipher).decode("ascii"),
+    )
+
+
 def encrypt_api_key(
     plaintext: str,
     *,
@@ -44,21 +64,50 @@ def encrypt_api_key(
     if len(clean) < 8:
         raise ValueError("API key is too short.")
 
-    kek = _derive_kek(master_key)
-    dek = os.urandom(32)
-    aad = f"{tenant_id}:{key_id}".encode()
-
-    dek_nonce = os.urandom(12)
-    wrapped = dek_nonce + AESGCM(kek).encrypt(dek_nonce, dek, aad)
-
-    key_nonce = os.urandom(12)
-    cipher = key_nonce + AESGCM(dek).encrypt(key_nonce, clean.encode("utf-8"), aad)
-
+    wrapped_dek, ciphertext = _seal(
+        clean, master_key=master_key, tenant_id=tenant_id, key_id=key_id
+    )
     return EncryptedKey(
-        ciphertext=base64.urlsafe_b64encode(cipher).decode("ascii"),
-        wrapped_dek=base64.urlsafe_b64encode(wrapped).decode("ascii"),
+        ciphertext=ciphertext,
+        wrapped_dek=wrapped_dek,
         last4=clean[-4:],
         fingerprint=compute_fingerprint(clean, master_key=master_key),
+    )
+
+
+def encrypt_value(
+    plaintext: str,
+    *,
+    master_key: str,
+    tenant_id: str,
+    key_id: str,
+) -> str:
+    """Seal any secret (no length policy) into one self-describing string."""
+    wrapped_dek, ciphertext = _seal(
+        plaintext, master_key=master_key, tenant_id=tenant_id, key_id=key_id
+    )
+    return f"{VALUE_PREFIX}{wrapped_dek}:{ciphertext}"
+
+
+def decrypt_value(
+    sealed: str,
+    *,
+    master_key: str,
+    tenant_id: str,
+    key_id: str,
+) -> str:
+    """Open a value produced by `encrypt_value`, verifying its tenant/key binding."""
+    if not sealed.startswith(VALUE_PREFIX):
+        raise ValueError("Secret is not in the current envelope format.")
+    wrapped_dek, _, ciphertext = sealed[len(VALUE_PREFIX) :].partition(":")
+    if not wrapped_dek or not ciphertext:
+        raise ValueError("Secret envelope is malformed.")
+    return decrypt_api_key(
+        ciphertext=ciphertext,
+        wrapped_dek=wrapped_dek,
+        master_key=master_key,
+        tenant_id=tenant_id,
+        key_id=key_id,
     )
 
 

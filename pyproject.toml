@@ -34,6 +34,7 @@ tracing = ["langfuse>=2.50"]
 
 [dependency-groups]
 dev = [
+    "hypothesis>=6.100",
     "mypy>=1.14",
     "pytest>=8.3",
     "pytest-asyncio>=0.25",

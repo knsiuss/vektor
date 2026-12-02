@@ -21,6 +21,7 @@ from modules.ai_runtime.retriever import (
     format_grounded_context,
 )
 from modules.ai_runtime.schemas import ChatStreamEvent, ChatTurnInput, ChatTurnResult
+from modules.approvals.repository import ApprovalRepository
 from modules.conversations.context import select_budgeted_history
 from modules.conversations.models import Conversation
 from modules.conversations.repository import (
@@ -64,6 +65,9 @@ _AMBIGUITY_NUDGE = (
 )
 
 
+_KNOWN_STATUSES = frozenset({"answer", "clarify", "unknown"})
+
+
 class _StatusProbe:
     """Hold back only what could still be a status marker, so normal text streams at once."""
 
@@ -75,35 +79,57 @@ class _StatusProbe:
         self.resolved = False
         self.status = "answer"
         self.buffered = False
+        self._marker_seen = False
 
     def feed(self, text: str) -> tuple[str, str | None]:
         """Return (text safe to emit, status if it just resolved)."""
-        if self.resolved:
+        if self.resolved and "<" not in text and not self._buffer:
             return text, None
+
         self._buffer += text
-        offset = len(self._buffer) - len(self._buffer.lstrip())
-        match = STATUS_MARKER.match(self._buffer, offset)
-        if match:
-            self.resolved = True
-            self.status = match.group(1).lower()
-            rest = self._buffer[match.end() :]
-            self._buffer = ""
-            # Non-answer bodies are short and must be parsed before they reach the reader.
-            self.buffered = self.status != "answer" or rest.lstrip().startswith("{")
-            return rest, self.status
+        emitted: list[str] = []
+        just_resolved: str | None = None
+
+        while True:
+            match = STATUS_MARKER.search(self._buffer)
+            if match is None:
+                break
+            # The first marker wins even when prose preceded it: the parser honours a
+            # marker anywhere, and the reader must not be told a different status.
+            if not self._marker_seen:
+                self._marker_seen = True
+                self.resolved = True
+                # An unrecognised word is not a status; the parser coerces it to "answer",
+                # and a typo must not swallow the rest of the stream.
+                matched = match.group(1).lower()
+                self.status = matched if matched in _KNOWN_STATUSES else "answer"
+                just_resolved = self.status
+                rest = self._buffer[match.end() :]
+                # Non-answer bodies are short and must be parsed before they reach the reader.
+                self.buffered = self.status != "answer" or rest.lstrip().startswith("{")
+            emitted.append(self._buffer[: match.start()])
+            self._buffer = self._buffer[match.end() :]
+
+        if self.resolved:
+            held = _marker_tail_start(self._buffer)
+            emitted.append(self._buffer[:held])
+            self._buffer = self._buffer[held:]
+            return "".join(emitted), just_resolved
+
         stripped = self._buffer.lstrip()
         if not stripped:
-            return "", None
+            return "", just_resolved
         if self._could_be_marker(stripped):
-            return "", None
+            return "", just_resolved
         self.resolved = True
+        self.status = "answer"
         rest = self._buffer
         self._buffer = ""
         return rest, "answer"
 
     def flush(self) -> str:
         """Release anything still held when the stream ends without a resolution."""
-        rest = self._buffer
+        rest = strip_status_markers(self._buffer)
         self._buffer = ""
         self.resolved = True
         return rest
@@ -115,6 +141,21 @@ class _StatusProbe:
         if ">>" in compact:
             return False
         return self._MARKER_START.startswith(compact) or compact.startswith(self._MARKER_START)
+
+
+def _marker_tail_start(text: str) -> int:
+    """Index from which `text` must be held back because a marker may still complete."""
+    head = _StatusProbe._MARKER_START
+    position = text.find("<")
+    while position >= 0:
+        tail = text[position:]
+        if ">>" not in tail and len(tail) <= _StatusProbe._LIMIT:
+            compact = re.sub(r"\s+", "", tail).lower()
+            if head.startswith(compact) or compact.startswith(head):
+                return position
+        position = text.find("<", position + 1)
+    return len(text)
+
 
 class ChatService:
     """Orchestrates multi-turn chat with hybrid RAG, bounded tool calls, and telemetry."""
@@ -138,6 +179,7 @@ class ChatService:
         provider_resolver: Callable[[str | None], Awaitable[LLMProvider | None]] | None = None,
         web_max_searches: int = 3,
         web_max_fetches: int = 3,
+        approvals: ApprovalRepository | None = None,
     ) -> None:
         self._provider = provider
         self._repository = repository
@@ -158,6 +200,7 @@ class ChatService:
         self._web_max_searches = web_max_searches
         self._web_max_fetches = web_max_fetches
         self._tool_cache = ToolResultCache(ttl_seconds=60.0)
+        self._approvals = approvals
 
     async def _resolve_turn_provider(self, turn_input: ChatTurnInput) -> LLMProvider:
         if self._provider_resolver is not None:
@@ -234,6 +277,7 @@ class ChatService:
             turn_input=turn_input,
             pre_retrieved=bool(citations),
             provider=provider,
+            conversation_id=conversation.id,
         )
 
         web_citations = self._web_citations(tool_records)
@@ -279,30 +323,6 @@ class ChatService:
             grounding=grounding,
             reasoning=response.reasoning,
         )
-
-    async def _sync_and_load_user_memories(self, turn_input: ChatTurnInput) -> list[str]:
-        """Auto-save explicit 'ingat/remember' notes and load this user's cross-session memories."""
-        from modules.memory.repository import UserMemoryRepository
-
-        repo = UserMemoryRepository(self._repository._session)
-        text = turn_input.message.strip()
-        lowered = text.lower()
-        for prefix in ("ingat:", "ingat ", "remember:", "remember "):
-            if lowered.startswith(prefix):
-                note = text[len(prefix) :].strip()
-                if note:
-                    await repo.add_memory(
-                        tenant_id=turn_input.tenant_id,
-                        user_id=turn_input.user_id,
-                        content=note,
-                    )
-                break
-        rows = await repo.list_memories(
-            tenant_id=turn_input.tenant_id,
-            user_id=turn_input.user_id,
-            limit=15,
-        )
-        return [row.content for row in rows]
 
     async def stream_turn(self, turn_input: ChatTurnInput) -> AsyncIterator[ChatStreamEvent]:
         """Stream status updates, citations, tool activity and reply chunks, then persist turn."""
@@ -478,6 +498,9 @@ class ChatService:
                     seen_calls=seen_calls,
                     web_state=web_state,
                 )
+                await self._request_approvals(
+                    batch, tools=tools, conversation_id=conversation.id
+                )
                 for record in batch:
                     tool_records_all.append(record)
                     messages.append(
@@ -600,6 +623,7 @@ class ChatService:
         turn_input: ChatTurnInput,
         pre_retrieved: bool = False,
         provider: LLMProvider | None = None,
+        conversation_id: str | None = None,
     ) -> tuple[ModelResponse, list[ToolExecutionRecord], TokenUsage]:
         active_provider = provider or self._provider
         tool_schemas = self._resolve_tool_schemas(turn_input, pre_retrieved=pre_retrieved)
@@ -653,6 +677,9 @@ class ChatService:
                 allow_mutating=turn_input.allow_mutating_tools,
                 seen_calls=seen_calls,
                 web_state=web_state,
+            )
+            await self._request_approvals(
+                batch, tools=self._tools, conversation_id=conversation_id
             )
             for exec_record in batch:
                 records.append(exec_record)
@@ -753,6 +780,33 @@ class ChatService:
             return record
 
         return list(await asyncio.gather(*(_run_one(call) for call in calls)))
+
+    async def _request_approvals(
+        self,
+        records: Sequence[ToolExecutionRecord],
+        *,
+        tools: ToolRegistry | None,
+        conversation_id: str | None,
+    ) -> None:
+        """File a pending approval for every mutating call the guard refused to run.
+
+        The model asked for a change; the human decides. Without this the block was a dead
+        end, and the approvals queue could only ever be filled by hand.
+        """
+        if self._approvals is None or tools is None or not records:
+            return
+        tenant_id = self._repository.tenant_id
+        for record in records:
+            if record.status != "blocked" or not record.arguments:
+                continue
+            if tools.risk_level_of(record.tool_name) != "mutating":
+                continue
+            await self._approvals.create_if_absent(
+                tenant_id=tenant_id,
+                tool_name=record.tool_name,
+                arguments=record.arguments,
+                conversation_id=conversation_id,
+            )
 
     def _web_guard(self, call: Any, state: _WebTurnState) -> ToolExecutionRecord | None:
         """Enforce per-turn web budgets and the fetch-URL allowlist before any network call."""
@@ -968,21 +1022,11 @@ class ChatService:
         searched: bool = False,
         confidence: ConfidenceLevel = "high",
         ambiguous: bool = False,
-        user_memories: Sequence[str] = (),
     ) -> list[ChatMessage]:
         # Place stable system + history prefix before dynamic RAG context to enable prompt caching.
         messages: list[ChatMessage] = [
             ChatMessage(role="system", content=self._system_prompt),
         ]
-        if user_memories:
-            joined = "\n".join(f"- {item}" for item in user_memories)
-            messages.append(
-                ChatMessage(
-                    role="system",
-                    content=f"<user_memory>\n{joined}\n</user_memory>",
-                )
-            )
-
         recent_messages = select_budgeted_history(
             conversation.messages,
             max_messages=self._max_history_messages,

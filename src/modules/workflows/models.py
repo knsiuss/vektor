@@ -1,18 +1,10 @@
-from datetime import UTC, datetime
-from uuid import uuid4
+from datetime import datetime
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from core.database import Base
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _new_uuid() -> str:
-    return str(uuid4())
+from core.models import new_uuid, utc_now
 
 
 class WorkflowDefinition(Base):
@@ -21,7 +13,7 @@ class WorkflowDefinition(Base):
     __tablename__ = "workflows"
     __table_args__ = (Index("ix_workflows_tenant_created", "tenant_id", "created_at"),)
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     owner_id: Mapped[str] = mapped_column(String(128), nullable=False)
     name: Mapped[str] = mapped_column(String(160), nullable=False)
@@ -33,13 +25,13 @@ class WorkflowDefinition(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        default=_utc_now,
+        default=utc_now,
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        default=_utc_now,
-        onupdate=_utc_now,
+        default=utc_now,
+        onupdate=utc_now,
     )
 
     runs: Mapped[list["WorkflowRun"]] = relationship(
@@ -55,7 +47,7 @@ class WorkflowRun(Base):
     __tablename__ = "workflow_runs"
     __table_args__ = (Index("ix_workflow_runs_tenant_status", "tenant_id", "status"),)
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     workflow_id: Mapped[str] = mapped_column(
         String(36),
         ForeignKey("workflows.id", ondelete="CASCADE"),
@@ -73,7 +65,7 @@ class WorkflowRun(Base):
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        default=_utc_now,
+        default=utc_now,
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

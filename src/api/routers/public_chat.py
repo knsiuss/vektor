@@ -40,6 +40,11 @@ class _VisitorContext:
 
 def _check_origin(request: Request, widget: ChatWidget) -> None:
     origin = request.headers.get("origin") or request.headers.get("referer")
+    if not widget.allowed_domains:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This widget has no allowed domains configured.",
+        )
     if not is_origin_allowed(origin, widget.allowed_domains):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

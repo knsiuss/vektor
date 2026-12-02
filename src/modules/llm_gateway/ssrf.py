@@ -1,59 +1,32 @@
-import ipaddress
-import socket
-from urllib.parse import urlparse
+"""Endpoint policy for operator-supplied LLM base URLs.
+
+The rules live in `core.netguard`, which the web-fetch tools share: one address policy
+means a range cannot be blocked on one path and allowed on the other, and this wrapper
+only adds the LLM-specific framing (HTTPS unless local mode, and any port so a
+self-hosted server on :8000 or :11434 still works).
+"""
+
+from core.netguard import BlockedAddressError, UnresolvableHostError, validate
 
 
 class SSRFBlockedError(ValueError):
     """Raised when a custom endpoint URL violates anti-SSRF policy."""
 
 
-def _is_disallowed_ip(ip_str: str, *, allow_local: bool) -> bool:
-    addr = ipaddress.ip_address(ip_str.split("%", 1)[0])
-    if addr.is_link_local or addr.is_multicast or addr.is_unspecified:
-        return True
-    if allow_local and addr.is_loopback:
-        return False
-    return addr.is_private or addr.is_loopback or addr.is_reserved
-
-
 def validate_custom_base_url(url: str, *, allow_local: bool = False) -> str:
-    """Validate scheme, host, and resolved IPs of a custom LLM endpoint against SSRF."""
+    """Validate scheme, host, credentials and resolved addresses of a custom endpoint."""
     cleaned = url.strip().rstrip("/")
-    parsed = urlparse(cleaned)
-
-    if parsed.scheme == "http":
-        if not allow_local:
-            raise SSRFBlockedError("Custom endpoints must use HTTPS unless local mode is enabled.")
-    elif parsed.scheme != "https":
-        raise SSRFBlockedError(f"Unsupported URL scheme: {parsed.scheme or 'none'}.")
-
-    host = parsed.hostname
-    if not host:
-        raise SSRFBlockedError("Custom endpoint URL is missing a valid hostname.")
-
-    # Check literal IP first so numeric metadata addresses fail immediately without DNS.
     try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        pass
-    else:
-        if _is_disallowed_ip(host, allow_local=allow_local):
-            raise SSRFBlockedError(f"Endpoint host '{host}' is blocked by anti-SSRF policy.")
-        return cleaned
-
-    try:
-        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
-    except socket.gaierror as exc:
-        raise SSRFBlockedError(f"Could not resolve endpoint hostname '{host}'.") from exc
-
-    if not infos:
-        raise SSRFBlockedError(f"Hostname '{host}' resolved to no addresses.")
-
-    for info in infos:
-        ip_str = str(info[4][0])
-        if _is_disallowed_ip(ip_str, allow_local=allow_local):
-            raise SSRFBlockedError(
-                f"Resolved IP '{ip_str}' for '{host}' is blocked by anti-SSRF policy."
-            )
-
+        validate(
+            cleaned,
+            schemes=("http", "https") if allow_local else ("https",),
+            ports=None,
+            allow_loopback=allow_local,
+        )
+    except UnresolvableHostError:
+        # A host that does not resolve is not a policy violation: the caller reports it as
+        # unreachable instead of claiming the address was refused.
+        raise
+    except BlockedAddressError as exc:
+        raise SSRFBlockedError(str(exc)) from exc
     return cleaned

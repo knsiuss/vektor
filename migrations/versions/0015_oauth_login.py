@@ -14,6 +14,17 @@ depends_on = None
 
 
 def upgrade() -> None:
+    inspector = sa.inspect(op.get_bind())
+    if inspector.has_table("oauth_accounts") and inspector.has_table("auth_sessions"):
+        # Provisioned out-of-band (metadata.create_all); keep the migration re-runnable.
+        return
+    if not inspector.has_table("oauth_accounts"):
+        _create_oauth_accounts()
+    if not inspector.has_table("auth_sessions"):
+        _create_auth_sessions()
+
+
+def _create_oauth_accounts() -> None:
     op.create_table(
         "oauth_accounts",
         sa.Column("id", sa.String(length=36), primary_key=True),
@@ -32,6 +43,8 @@ def upgrade() -> None:
     op.create_index("ix_oauth_accounts_user_id", "oauth_accounts", ["user_id"])
     op.create_index("ix_oauth_accounts_tenant_id", "oauth_accounts", ["tenant_id"])
 
+
+def _create_auth_sessions() -> None:
     op.create_table(
         "auth_sessions",
         sa.Column("token_hash", sa.String(length=64), primary_key=True),

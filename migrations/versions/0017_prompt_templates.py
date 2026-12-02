@@ -14,6 +14,9 @@ depends_on = None
 
 
 def upgrade() -> None:
+    if sa.inspect(op.get_bind()).has_table("prompt_templates"):
+        # Provisioned out-of-band (metadata.create_all); keep the migration re-runnable.
+        return
     op.create_table(
         "prompt_templates",
         sa.Column("tenant_id", sa.String(length=64), primary_key=True),

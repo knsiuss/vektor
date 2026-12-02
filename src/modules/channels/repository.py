@@ -117,14 +117,6 @@ class ChannelRepository:
             conversation_id=conversation.id,
         )
         self._session.add(row)
-    async def assign_agent(
-        self,
-        session_id: str,
-        tenant_id: str,
-        agent_id: str | None,
-    ) -> ChannelSession:
-        row = await self.get_session_for_tenant(session_id, tenant_id)
-        row.assigned_agent_id = agent_id
         await self._session.flush()
         await self._session.refresh(row)
         return row
@@ -159,6 +151,10 @@ class ChannelRepository:
         row.handover_mode = handover_mode
         if not handover_mode:
             row.unknown_streak = 0
+        await self._session.flush()
+        await self._session.refresh(row)
+        return row
+
     async def assign_agent(
         self,
         session_id: str,

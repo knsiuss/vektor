@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.dependencies import get_db_session, get_principal
 from modules.identity.principal import Principal
-from modules.prompts.defaults import AVAILABLE, default_content
+from modules.prompts.defaults import AVAILABLE, TemplateSpec, default_content
 from modules.prompts.repository import PromptRepository
 
 router = APIRouter(prefix="/api/v1/prompts", tags=["prompts"])
@@ -40,7 +40,7 @@ def _repo(
     return PromptRepository(session, tenant_id=principal.tenant_id, user_id=principal.user_id)
 
 
-def _spec(key: str):
+def _spec(key: str) -> TemplateSpec:
     spec = AVAILABLE.get(key)
     if spec is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown prompt.")

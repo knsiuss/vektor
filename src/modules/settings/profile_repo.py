@@ -6,28 +6,38 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config.settings import Settings, deployment_secret
+from core.models import new_uuid
+from modules.llm_gateway.vault import VALUE_PREFIX, decrypt_value, encrypt_value
 from modules.settings.profile_models import ProviderProfile
 
 
-def _key_stream(secret: str) -> bytes:
-    return hashlib.sha256(secret.encode("utf-8")).digest()
+class ProfileSecretUnavailableError(Exception):
+    """Raised when a saved key exists but the deployment has no key to seal or open it."""
 
 
-def protect_secret(raw: str, *, app_secret: str) -> str:
-    """Obfuscate an API key at rest using a deployment-scoped key stream."""
-    mask = _key_stream(app_secret)
-    data = raw.encode("utf-8")
-    xored = bytes(b ^ m for b, m in zip(data, cycle(mask)))
-    return base64.urlsafe_b64encode(xored).decode("ascii")
+def profile_secret(settings: Settings) -> str:
+    """Deployment key that seals saved provider profiles; empty when none is configured."""
+    return deployment_secret(settings)
 
 
-def reveal_secret(protected: str | None, *, app_secret: str) -> str | None:
-    if not protected:
+def legacy_profile_secret(settings: Settings) -> str:
+    """Secret the retired XOR scheme used. Only read so old rows can be re-sealed."""
+    if settings.llm_api_key is not None and settings.llm_api_key.get_secret_value().strip():
+        return settings.llm_api_key.get_secret_value().strip()
+    return "vektor-local"
+
+
+def _legacy_reveal(protected: str, *, app_secret: str) -> str | None:
+    """Open a value written by the retired repeating-keystream scheme."""
+    if not app_secret:
         return None
-    mask = _key_stream(app_secret)
-    raw = base64.urlsafe_b64decode(protected.encode("ascii"))
-    plain = bytes(b ^ m for b, m in zip(raw, cycle(mask)))
-    return plain.decode("utf-8")
+    mask = hashlib.sha256(app_secret.encode("utf-8")).digest()
+    try:
+        raw = base64.urlsafe_b64decode(protected.encode("ascii"))
+    except ValueError:
+        return None
+    return bytes(b ^ m for b, m in zip(raw, cycle(mask))).decode("utf-8", "replace")
 
 
 class ProviderProfileIn(BaseModel):
@@ -52,9 +62,16 @@ class ProviderProfileOut(BaseModel):
 class ProviderProfileRepository:
     """Tenant- and user-scoped CRUD for multiple saved AI provider APIs."""
 
-    def __init__(self, session: AsyncSession, *, app_secret: str = "vektor-local") -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        app_secret: str = "",
+        legacy_secret: str = "",
+    ) -> None:
         self._session = session
-        self._secret = app_secret
+        self._secret = app_secret.strip()
+        self._legacy_secret = legacy_secret
 
     async def list_profiles(self, *, tenant_id: str, user_id: str) -> list[ProviderProfileOut]:
         stmt = (
@@ -66,6 +83,8 @@ class ProviderProfileRepository:
             .order_by(ProviderProfile.is_default.desc(), ProviderProfile.created_at.asc())
         )
         rows = (await self._session.execute(stmt)).scalars().all()
+        for row in rows:
+            await self.upgrade_legacy_secret(row)
         return [self._to_out(r) for r in rows]
 
     async def get_profile(
@@ -92,19 +111,17 @@ class ProviderProfileRepository:
         if payload.is_default:
             await self._clear_defaults(tenant_id=tenant_id, user_id=user_id)
         record = ProviderProfile(
+            id=new_uuid(),
             tenant_id=tenant_id,
             user_id=user_id,
             label=payload.label.strip(),
             provider=payload.provider.strip(),
             model=payload.model.strip(),
             base_url=payload.base_url.strip() if payload.base_url else None,
-            api_key_encrypted=(
-                protect_secret(payload.api_key.strip(), app_secret=self._secret)
-                if payload.api_key and payload.api_key.strip()
-                else None
-            ),
             is_default=payload.is_default,
         )
+        if payload.api_key and payload.api_key.strip():
+            record.api_key_encrypted = self._seal(payload.api_key.strip(), record)
         self._session.add(record)
         await self._session.flush()
         return self._to_out(record)
@@ -122,7 +139,46 @@ class ProviderProfileRepository:
         return True
 
     def decrypt_key(self, record: ProviderProfile) -> str | None:
-        return reveal_secret(record.api_key_encrypted, app_secret=self._secret)
+        """Return the profile's API key, or None when the profile stores no key."""
+        sealed = record.api_key_encrypted
+        if not sealed:
+            return None
+        if sealed.startswith(VALUE_PREFIX):
+            if not self._secret:
+                raise ProfileSecretUnavailableError(
+                    "No deployment key is configured to open saved provider keys."
+                )
+            return decrypt_value(
+                sealed,
+                master_key=self._secret,
+                tenant_id=record.tenant_id,
+                key_id=f"profile:{record.id}",
+            )
+        return _legacy_reveal(sealed, app_secret=self._legacy_secret)
+
+    async def upgrade_legacy_secret(self, record: ProviderProfile) -> None:
+        """Re-seal a key written by the retired scheme. No-op for current rows."""
+        sealed = record.api_key_encrypted
+        if not sealed or sealed.startswith(VALUE_PREFIX) or not self._secret:
+            return
+        plain = _legacy_reveal(sealed, app_secret=self._legacy_secret)
+        if not plain:
+            return
+        record.api_key_encrypted = self._seal(plain, record)
+        await self._session.flush()
+
+    def _seal(self, plaintext: str, record: ProviderProfile) -> str:
+        if not self._secret:
+            raise ProfileSecretUnavailableError(
+                "Saving provider API keys requires VEKTOR_KMS_MASTER_KEY "
+                "or VEKTOR_AUTH_SESSION_SECRET."
+            )
+        return encrypt_value(
+            plaintext,
+            master_key=self._secret,
+            tenant_id=record.tenant_id,
+            key_id=f"profile:{record.id}",
+        )
 
     async def _clear_defaults(self, *, tenant_id: str, user_id: str) -> None:
         stmt = select(ProviderProfile).where(

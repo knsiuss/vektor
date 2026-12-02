@@ -8,8 +8,6 @@ import {
   fallbackModels,
   filterModels,
   formatContextLength,
-  formatPrice,
-  groupModels,
 } from "@/lib/models";
 import type { Connection, ProviderModel, ProviderName } from "@/lib/types";
 
@@ -26,17 +24,13 @@ type ModelPickerProps = {
 
 type LoadState = "idle" | "loading" | "ready" | "failed";
 
-/**
- * Model chooser backed by the provider's own catalogue.
- * Results are grouped by price band so the cheapest usable option is always at the top.
- */
+/** Model chooser backed by the provider's own catalogue. */
 export function ModelPicker({ connection, provider, baseUrl, apiKey, value, onChange }: ModelPickerProps) {
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<LoadState>("idle");
   const [models, setModels] = useState<ProviderModel[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [freeOnly, setFreeOnly] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [manualOpen, setManualOpen] = useState(false);
   const [manual, setManual] = useState("");
@@ -95,11 +89,7 @@ export function ModelPicker({ connection, provider, baseUrl, apiKey, value, onCh
     return () => document.removeEventListener("mousedown", onPointerDown);
   }, [open]);
 
-  const visible = useMemo(() => filterModels(models, { query, freeOnly }), [models, query, freeOnly]);
-  const groups = useMemo(() => groupModels(visible), [visible]);
-  const flat = useMemo(() => groups.flatMap((group) => group.models), [groups]);
-  const freeCount = models.filter((model) => model.is_free === true).length;
-  const selectedModel = models.find((model) => model.id === value);
+  const visible = useMemo(() => filterModels(models, query), [models, query]);
 
   const choose = (modelId: string) => {
     const trimmed = modelId.trim();
@@ -117,7 +107,7 @@ export function ModelPicker({ connection, provider, baseUrl, apiKey, value, onCh
     }
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActiveIndex((index) => Math.min(index + 1, flat.length - 1));
+      setActiveIndex((index) => Math.min(index + 1, visible.length - 1));
       return;
     }
     if (event.key === "ArrowUp") {
@@ -125,9 +115,9 @@ export function ModelPicker({ connection, provider, baseUrl, apiKey, value, onCh
       setActiveIndex((index) => Math.max(index - 1, 0));
       return;
     }
-    if (event.key === "Enter" && flat[activeIndex]) {
+    if (event.key === "Enter" && visible[activeIndex]) {
       event.preventDefault();
-      choose(flat[activeIndex].id);
+      choose(visible[activeIndex].id);
     }
   };
 
@@ -140,7 +130,7 @@ export function ModelPicker({ connection, provider, baseUrl, apiKey, value, onCh
 
   useEffect(() => {
     setActiveIndex(0);
-  }, [query, freeOnly]);
+  }, [query]);
 
   return (
     <div className="model-picker" ref={panelRef}>
@@ -154,12 +144,6 @@ export function ModelPicker({ connection, provider, baseUrl, apiKey, value, onCh
         <span className={value ? "model-picker-value" : "model-picker-placeholder"}>
           {value || "Select a model"}
         </span>
-        {selectedModel?.is_free === true && <span className="model-picker-trigger-hint">Free</span>}
-        {selectedModel?.is_free === false && (
-          <span className="model-picker-trigger-price">
-            {formatPrice(selectedModel.prompt_price_per_million)}
-          </span>
-        )}
         <ChevronDown size={16} aria-hidden="true" />
       </button>
 
@@ -174,15 +158,6 @@ export function ModelPicker({ connection, provider, baseUrl, apiKey, value, onCh
               placeholder="Search models…"
               aria-label="Search models"
             />
-            <button
-              type="button"
-              className={`model-picker-chip ${freeOnly ? "is-on" : ""}`}
-              aria-pressed={freeOnly}
-              onClick={() => setFreeOnly((current) => !current)}
-              title={freeCount > 0 ? `${freeCount} free models available` : "No free models listed"}
-            >
-              Free only
-            </button>
             <button
               type="button"
               className="model-picker-icon"
@@ -201,53 +176,37 @@ export function ModelPicker({ connection, provider, baseUrl, apiKey, value, onCh
                 <LoaderCircle size={14} className="is-spinning" aria-hidden="true" /> Loading models…
               </p>
             )}
-            {state !== "loading" && flat.length === 0 && (
+            {state !== "loading" && visible.length === 0 && (
               <p className="model-picker-note">
                 {error ?? "No model matches this search."}
               </p>
             )}
 
-            {groups.map((group) => (
-              <div className="model-picker-group" key={group.key}>
-                <p className="model-picker-group-label">
-                  {group.label}
-                  <span>{group.models.length}</span>
-                </p>
-                {group.models.map((model) => {
-                  const index = flat.indexOf(model);
-                  const selected = model.id === value;
-                  return (
-                    <button
-                      type="button"
-                      key={model.id}
-                      role="option"
-                      aria-selected={selected}
-                      className={`model-picker-row ${selected ? "is-selected" : ""} ${index === activeIndex ? "is-active" : ""}`}
-                      onMouseMove={() => setActiveIndex(index)}
-                      onClick={() => choose(model.id)}
-                    >
-                      <span className="model-picker-row-copy">
-                        <span className="model-picker-row-title">{cleanModelName(model)}</span>
-                        <span className="model-picker-row-id">{model.id}</span>
-                      </span>
-                      <span className="model-picker-row-meta">
-                        {model.context_length ? (
-                          <span className="model-picker-ctx">{formatContextLength(model.context_length)}</span>
-                        ) : null}
-                        {model.is_free === true ? (
-                          <span className="model-tag is-free">Free</span>
-                        ) : model.is_free === false ? (
-                          <span className="model-picker-price">
-                            {formatPrice(model.prompt_price_per_million)}
-                          </span>
-                        ) : null}
-                        {selected && <Check size={15} aria-hidden="true" />}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
+            {visible.map((model, index) => {
+              const selected = model.id === value;
+              return (
+                <button
+                  type="button"
+                  key={model.id}
+                  role="option"
+                  aria-selected={selected}
+                  className={`model-picker-row ${selected ? "is-selected" : ""} ${index === activeIndex ? "is-active" : ""}`}
+                  onMouseMove={() => setActiveIndex(index)}
+                  onClick={() => choose(model.id)}
+                >
+                  <span className="model-picker-row-copy">
+                    <span className="model-picker-row-title">{cleanModelName(model)}</span>
+                    <span className="model-picker-row-id">{model.id}</span>
+                  </span>
+                  <span className="model-picker-row-meta">
+                    {model.context_length ? (
+                      <span className="model-picker-ctx">{formatContextLength(model.context_length)}</span>
+                    ) : null}
+                    {selected && <Check size={15} aria-hidden="true" />}
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
           <div className="model-picker-footer">
@@ -257,7 +216,7 @@ export function ModelPicker({ connection, provider, baseUrl, apiKey, value, onCh
                 : source === "directory"
                   ? `Newest from ${hostOf(endpoint) || "the public directory"}`
                   : `Live from ${hostOf(endpoint) || provider}`}
-              {flat.length > 0 ? ` · ${flat.length} models` : ""}
+              {visible.length > 0 ? ` · ${visible.length} models` : ""}
             </span>
             <button
               type="button"

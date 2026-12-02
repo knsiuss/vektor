@@ -24,7 +24,12 @@ from modules.model_gateway.embeddings import (
 from modules.model_gateway.openai_compatible import OpenAICompatibleProvider
 from modules.prompts.repository import PromptRepository
 from modules.providers.catalog import resolve_base_url
-from modules.settings.profile_repo import ProviderProfileRepository
+from modules.settings.profile_repo import (
+    ProfileSecretUnavailableError,
+    ProviderProfileRepository,
+    legacy_profile_secret,
+    profile_secret,
+)
 from modules.settings.repository import ProviderSettingRepository
 from modules.skills.registry import SkillRegistry
 from modules.tools.builtins import build_default_tool_registry
@@ -248,6 +253,7 @@ def _build_chat_service(
     tool_registry = build_default_tool_registry(
         conversation_repo=repository,
         knowledge_repo=knowledge_repo,
+        tenant_id=principal.tenant_id,
     )
     usage_repo = UsageEventRepository(session=session, principal=principal)
     skill_catalog = SkillRegistry(settings.skills_dir).format_catalog_prompt()
@@ -261,8 +267,11 @@ def _build_chat_service(
         ),
         host=settings.langfuse_host,
     )
-    app_secret = settings.llm_api_key.get_secret_value() if settings.llm_api_key else "vektor-local"
-    profile_repo = ProviderProfileRepository(session, app_secret=app_secret)
+    profile_repo = ProviderProfileRepository(
+        session,
+        app_secret=profile_secret(settings),
+        legacy_secret=legacy_profile_secret(settings),
+    )
 
     async def _resolve_provider(profile_id: str | None) -> MeteredProvider | None:
         record = None
@@ -289,7 +298,10 @@ def _build_chat_service(
             record = (await session.execute(stmt)).scalar_one_or_none()
         if record is None:
             return None
-        raw_key = profile_repo.decrypt_key(record)
+        try:
+            raw_key = profile_repo.decrypt_key(record)
+        except ProfileSecretUnavailableError:
+            raw_key = None
         resolved_url = resolve_base_url(record.provider, record.base_url, settings.llm_base_url)
         if record.provider == "google" and not record.base_url:
             resolved_url = "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -389,12 +401,15 @@ def get_chat_service_factory(
     http_client = cast(httpx.AsyncClient | None, getattr(request.app.state, "http_client", None))
 
     def _factory(session: AsyncSession) -> ChatService:
+        # A channel webhook resolves the end user from its payload; that identity overrides
+        # the one authentication produced, because the conversation belongs to the sender.
+        acting = getattr(request.state, "acting_principal", None)
         return _build_chat_service(
             settings=settings,
             http_client=http_client,
             session=session,
             embeddings=embeddings,
-            principal=principal,
+            principal=acting or principal,
             recorder=recorder,
             selected_model=selected_model,
             system_prompt=system_prompt,

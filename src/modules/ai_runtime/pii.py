@@ -2,6 +2,11 @@ import re
 from dataclasses import dataclass
 
 _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    # Credentials first: a secret that also looks like a number must not be half-masked by
+    # a broader pattern applied before it.
+    ("SECRET", re.compile(r"\b(?:sk|rk|ghp|gho|xox[baprs])[-_][A-Za-z0-9_-]{12,}\b")),
+    ("AWSKEY", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")),
     ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
     ("CARD", re.compile(r"\b(?:\d{4}[-\s]){3}\d{4}\b")),
     ("NIK", re.compile(r"\b\d{16}\b")),

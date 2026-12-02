@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { api, listProviderModels } from "@/lib/api";
-import { cleanModelName, fallbackModels, formatPrice } from "@/lib/models";
+import { cleanModelName, fallbackModels } from "@/lib/models";
 import type { Connection, ProviderModel, ProviderName, ProviderProfile } from "@/lib/types";
 
 import { Check, LoaderCircle, Search, Settings } from "./icons";
@@ -148,10 +148,6 @@ export function ChatModelPopover({
                   <small>{item.id}</small>
                 </span>
                 <span className="cmp-row-right">
-                  {item.is_free === true && <span className="cmp-badge">Free</span>}
-                  {item.is_free === false && (
-                    <span className="cmp-price">{formatPrice(item.prompt_price_per_million)}</span>
-                  )}
                   {isSelected && <Check size={14} aria-hidden="true" />}
                 </span>
               </button>

@@ -8,10 +8,8 @@ the returned text as data, never as instructions.
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import re
-import socket
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from html.parser import HTMLParser
@@ -20,10 +18,10 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
+from core.netguard import BlockedAddressError, PinnedTarget, validate
+
 _ALLOWED_SCHEMES = {"http", "https"}
-_ALLOWED_PORTS = {None, 80, 443}
 _ALLOWED_CONTENT_TYPES = {"text/html", "application/xhtml+xml", "text/plain"}
-_BLOCKED_HOST_SUFFIXES = (".local", ".internal", ".localhost", ".home.arpa")
 _MAX_REDIRECTS = 3
 _USER_AGENT = "VektorBot/0.1 (+https://github.com/knsiuss/vektor)"
 # Public SearXNG instances used when no instance URL is configured. Tried in order; a
@@ -108,55 +106,25 @@ def extract_readable_text(html: str, *, max_chars: int) -> tuple[str, str]:
     return parser.title.strip(), text[:max_chars]
 
 
-def _is_blocked_ip(address: str) -> bool:
-    ip = ipaddress.ip_address(address)
-    return not ip.is_global
-
-
-async def _resolve_addresses(host: str, port: int) -> list[str]:
+async def ensure_public_url(url: str) -> PinnedTarget:
+    """Validate a URL and return the address the connection must be pinned to."""
     try:
-        infos = await asyncio.to_thread(
-            socket.getaddrinfo,
-            host,
-            port,
-            type=socket.SOCK_STREAM,
-        )
-    except OSError as exc:
-        raise WebToolError(f"Could not resolve host '{host}'.") from exc
-    return sorted({str(info[4][0]) for info in infos})
+        return await asyncio.to_thread(validate, url)
+    except BlockedAddressError as exc:
+        raise WebToolError(str(exc)) from exc
 
 
-async def ensure_public_url(url: str) -> str:
-    """Validate scheme, port, host shape and resolved addresses; return the URL unchanged."""
-    parsed = urlparse(url.strip())
-    if parsed.scheme.lower() not in _ALLOWED_SCHEMES:
-        raise WebToolError("Only http and https URLs can be fetched.")
-    if parsed.username or parsed.password:
-        raise WebToolError("URLs with embedded credentials are not allowed.")
-    if parsed.port not in _ALLOWED_PORTS:
-        raise WebToolError("Only ports 80 and 443 can be fetched.")
-    host = (parsed.hostname or "").lower().rstrip(".")
-    if not host:
-        raise WebToolError("URL is missing a host.")
-    if host == "localhost" or host.endswith(_BLOCKED_HOST_SUFFIXES):
-        raise WebToolError("Internal hosts cannot be fetched.")
-
-    try:
-        literal = ipaddress.ip_address(host)
-    except ValueError:
-        literal = None
-    if literal is not None:
-        if _is_blocked_ip(str(literal)):
-            raise WebToolError("Private or reserved addresses cannot be fetched.")
-        return url
-
-    addresses = await _resolve_addresses(host, parsed.port or 80)
-    if not addresses:
-        raise WebToolError(f"Could not resolve host '{host}'.")
-    for address in addresses:
-        if _is_blocked_ip(address):
-            raise WebToolError("Host resolves to a private or reserved address.")
-    return url
+def _assert_peer_is_pinned(response: httpx.Response, target: PinnedTarget) -> None:
+    """Belt and braces: the connected peer must be the address we validated."""
+    stream = response.extensions.get("network_stream")
+    if stream is None:
+        return
+    peer = stream.get_extra_info("server_addr") or stream.get_extra_info("peername")
+    if not peer:
+        return
+    address = str(peer[0]) if isinstance(peer, tuple) else str(peer)
+    if address != target.connect_ip:
+        raise WebToolError("The connection reached an address that was not validated.")
 
 
 async def _read_capped(response: httpx.Response, limit: int) -> bytes:
@@ -193,8 +161,17 @@ async def fetch_web_page(
     current = url
     try:
         for _ in range(_MAX_REDIRECTS + 1):
-            await ensure_public_url(current)
-            response = await active.get(current)
+            target = await ensure_public_url(current)
+            request = active.build_request(
+                "GET",
+                target.connect_url(),
+                headers={"Host": target.host_header()},
+            )
+            # Present the requested hostname for TLS verification and SNI while the socket
+            # connects to the vetted IP, so a rebinding record cannot swap the peer.
+            request.extensions["sni_hostname"] = target.host
+            response = await active.send(request, stream=True)
+            _assert_peer_is_pinned(response, target)
             if response.status_code in (301, 302, 303, 307, 308):
                 location = response.headers.get("location")
                 if not location:
@@ -219,7 +196,7 @@ async def fetch_web_page(
                 title, text = extract_readable_text(document, max_chars=options.max_page_chars)
             if not text.strip():
                 raise WebToolError("The page contained no readable text.")
-            return _page_payload(str(response.url), title, text)
+            return _page_payload(current, title, text)
         raise WebToolError("The page redirected too many times.")
     except httpx.HTTPError as exc:
         raise WebToolError(f"Could not fetch the page: {exc}") from exc

@@ -165,7 +165,9 @@ npm run test:e2e                               # Playwright (needs both servers 
 - **Authentication is API-key based.** OIDC / JWT sign-in, Postgres row-level security, and role-based document grants are designed but not built.
 - **No MCP support yet.** MCP compatibility is part of the product direction in [`scope.md`](scope.md), not something the code does today.
 - **Tool usage is not recorded per answer**, so the Telemetry page cannot rank tools yet.
-- **Costs are token counts, not currency.** There is no price table yet.
+- **Costs are token counts, not currency.** Vektor meters the tokens each call reports and
+  deliberately keeps no price table: a stale price is worse than a raw count, so currency
+  belongs in whatever report you build on top of `/api/v1/usage`.
 - **Not hardened for the public internet.** Put it behind your own gateway, and review the settings above before exposing it.
 
 ## Contributing

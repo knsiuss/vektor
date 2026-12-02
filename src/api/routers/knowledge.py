@@ -130,7 +130,7 @@ async def upload_document_file(
     if limit > 0 and len(content_bytes) > limit:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"File exceeds the configured limit of {limit // (1024 * 1024)} MB.",
+            detail=f"File exceeds the configured limit of {_ceiling_mb(limit)} MB.",
         )
 
     try:
@@ -323,3 +323,8 @@ async def reindex_document(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Upstream embedding provider failed.",
         ) from exc
+
+
+def _ceiling_mb(limit_bytes: int) -> int:
+    """Round a byte limit up to whole MB so a sub-MB limit never reports "0 MB"."""
+    return max(1, -(-limit_bytes // (1024 * 1024)))

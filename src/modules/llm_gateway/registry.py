@@ -6,7 +6,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.llm_gateway.models import ModelRegistryEntry
-from modules.model_gateway.schemas import TokenUsage
 
 ModelStatus = Literal["verified", "experimental", "blocked"]
 
@@ -31,7 +30,7 @@ class CapabilityDecision:
 
 
 class ModelRegistryService:
-    """Manages versioned model pricing, support tiers, and capability gating."""
+    """Manages model support tiers and capability gating."""
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -48,10 +47,6 @@ class ModelRegistryService:
         tier: str = "standard",
         context_window: int = 128000,
         caps: ModelCaps | None = None,
-        price_in_micros: int = 0,
-        price_out_micros: int = 0,
-        price_cache_write_micros: int = 0,
-        price_cache_read_micros: int = 0,
         status: ModelStatus = "verified",
         eval_score: float | None = None,
     ) -> ModelRegistryEntry:
@@ -71,10 +66,6 @@ class ModelRegistryService:
                 tier=tier,
                 context_window=context_window,
                 caps_json=caps_str,
-                price_in_micros=price_in_micros,
-                price_out_micros=price_out_micros,
-                price_cache_write_micros=price_cache_write_micros,
-                price_cache_read_micros=price_cache_read_micros,
                 status=status,
                 eval_score=eval_score,
             )
@@ -84,10 +75,6 @@ class ModelRegistryService:
             entry.tier = tier
             entry.context_window = context_window
             entry.caps_json = caps_str
-            entry.price_in_micros = price_in_micros
-            entry.price_out_micros = price_out_micros
-            entry.price_cache_write_micros = price_cache_write_micros
-            entry.price_cache_read_micros = price_cache_read_micros
             entry.status = status
             entry.eval_score = eval_score
         await self._session.flush()
@@ -135,15 +122,3 @@ class ModelRegistryService:
             )
 
         return CapabilityDecision(allowed=True, allow_mutating_tools=requested_mutating)
-
-    @staticmethod
-    def estimate_cost_micros(usage: TokenUsage, entry: ModelRegistryEntry) -> int:
-        """Calculate token cost in micro-USD using versioned per-1M-token rates."""
-        billable_in = max(0, usage.prompt_tokens - usage.cached_tokens)
-        cost = (
-            billable_in * entry.price_in_micros
-            + usage.completion_tokens * entry.price_out_micros
-            + usage.cache_creation_tokens * entry.price_cache_write_micros
-            + usage.cached_tokens * entry.price_cache_read_micros
-        )
-        return (cost + 999_999) // 1_000_000 if cost > 0 else 0

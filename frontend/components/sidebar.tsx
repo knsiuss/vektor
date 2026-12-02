@@ -205,8 +205,8 @@ export function Sidebar({
             </span>
             <ConnectionBars active={check.status === "connected"} />
           </button>
-          <div className="flex items-center gap-1">
-            <button className="v-user flex-1" onClick={onOpenProfile} aria-label={`Open profile for ${displayName}`}>
+          <div className="sidebar-user-row">
+            <button className="v-user" onClick={onOpenProfile} aria-label={`Open profile for ${displayName}`}>
               <span className="v-avatar" aria-hidden="true">{initials(displayName)}</span>
               <span className="sidebar-label v-user-name">{displayName}</span>
               <ChevronDown size={16} aria-hidden="true" />
@@ -217,7 +217,7 @@ export function Sidebar({
                 onClick={() => void getSupabaseClient()?.auth.signOut()}
                 title="Sign out"
                 aria-label="Sign out"
-                className="p-2 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60"
+                className="sidebar-signout"
               >
                 <LogOut size={16} aria-hidden="true" />
               </button>

@@ -5,10 +5,26 @@ from typing import Any
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from modules.llm_gateway.vault import decrypt_api_key, encrypt_api_key
+from core.config.settings import Settings, deployment_secret
+from modules.llm_gateway.vault import (
+    VALUE_PREFIX,
+    decrypt_api_key,
+    decrypt_value,
+    encrypt_value,
+)
 
 SENSITIVE_CONFIG_KEYS = frozenset({"bot_token", "access_token", "api_key", "app_secret"})
+# v1 = the retired per-value envelope; v2 = the shared `enc:v2:` value envelope.
 _ENC_PREFIX = "enc:v1:"
+
+
+def channel_master_key(settings: Settings) -> str:
+    """Deployment key for channel credentials; empty when the operator has not set one."""
+    return deployment_secret(settings)
+
+
+class ChannelSecretUnavailableError(Exception):
+    """Raised when channel credentials cannot be sealed or opened without a master key."""
 
 
 def encrypt_channel_config(
@@ -18,25 +34,28 @@ def encrypt_channel_config(
     tenant_id: str,
     connector_id: str,
 ) -> dict[str, str]:
-    """Envelope-encrypt sensitive channel credentials before DB persistence."""
-    if not master_key.strip():
-        return dict(config)
+    """Envelope-encrypt sensitive channel credentials before DB persistence.
+
+    Fails closed: a credential is never written in the clear, and a deployment with no
+    master key cannot store one at all.
+    """
+    sensitive = [key for key in config if key in SENSITIVE_CONFIG_KEYS and config[key].strip()]
+    if sensitive and not master_key.strip():
+        raise ChannelSecretUnavailableError(
+            "Channel credentials require VEKTOR_KMS_MASTER_KEY to be configured."
+        )
 
     result: dict[str, str] = {}
     for key, value in config.items():
-        should_encrypt = (
-            key in SENSITIVE_CONFIG_KEYS
-            and len(value.strip()) >= 8
-            and not value.startswith(_ENC_PREFIX)
-        )
+        already_sealed = value.startswith(_ENC_PREFIX) or value.startswith(VALUE_PREFIX)
+        should_encrypt = key in SENSITIVE_CONFIG_KEYS and bool(value.strip()) and not already_sealed
         if should_encrypt:
-            bundle = encrypt_api_key(
+            result[key] = encrypt_value(
                 value,
                 master_key=master_key,
                 tenant_id=tenant_id,
                 key_id=f"{connector_id}:{key}",
             )
-            result[key] = f"{_ENC_PREFIX}{bundle.wrapped_dek}:{bundle.ciphertext}"
         else:
             result[key] = value
     return result
@@ -53,6 +72,18 @@ def decrypt_channel_config(
     result: dict[str, str] = {}
     for key, raw in config.items():
         value = str(raw)
+        if value.startswith(VALUE_PREFIX):
+            if not master_key.strip():
+                raise ChannelSecretUnavailableError(
+                    "Channel credentials cannot be opened: no master key is configured."
+                )
+            result[key] = decrypt_value(
+                value,
+                master_key=master_key,
+                tenant_id=tenant_id,
+                key_id=f"{connector_id}:{key}",
+            )
+            continue
         if value.startswith(_ENC_PREFIX) and master_key.strip():
             parts = value[len(_ENC_PREFIX) :].split(":", 1)
             if len(parts) == 2:

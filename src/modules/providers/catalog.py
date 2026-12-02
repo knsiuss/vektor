@@ -28,10 +28,6 @@ class ModelOption(BaseModel):
     id: str
     name: str
     context_length: int | None = None
-    prompt_price_per_million: float | None = None
-    completion_price_per_million: float | None = None
-    # None means the provider did not publish pricing; the UI must not claim it is free.
-    is_free: bool | None = None
 
 
 class ModelCatalog(BaseModel):
@@ -96,25 +92,12 @@ async def _fetch_openai_compatible(
 
 
 def _openai_option(entry: dict[str, Any]) -> ModelOption:
-    raw_pricing = entry.get("pricing")
-    pricing: dict[str, Any] = raw_pricing if isinstance(raw_pricing, dict) else {}
-    prompt_price = _per_million(pricing.get("prompt"))
-    completion_price = _per_million(pricing.get("completion"))
     model_id = str(entry.get("id", ""))
-    is_free = None
-    if prompt_price is not None and completion_price is not None:
-        is_free = prompt_price == 0 and completion_price == 0
-    elif model_id.endswith(":free"):
-        is_free = True
-
     context_length = entry.get("context_length") or entry.get("max_context_length")
     return ModelOption(
         id=model_id,
         name=str(entry.get("name") or model_id),
         context_length=context_length if isinstance(context_length, int) else None,
-        prompt_price_per_million=prompt_price,
-        completion_price_per_million=completion_price,
-        is_free=is_free,
     )
 
 
@@ -199,19 +182,9 @@ async def _get_json(
     return payload
 
 
-def _per_million(raw: object) -> float | None:
-    """OpenRouter prices are USD per token; convert to USD per million tokens."""
-    try:
-        value = float(raw)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
-    return round(value * 1_000_000, 4)
-
-
 def _sorted_options(options: list[ModelOption]) -> list[ModelOption]:
-    """Free models first, then unknown pricing, then paid; alphabetical inside each band."""
-    rank = {True: 0, None: 1, False: 2}
-    return sorted(options, key=lambda option: (rank[option.is_free], option.id.lower()))
+    """Sort by model id so the same catalogue always renders in the same order."""
+    return sorted(options, key=lambda option: option.id.lower())
 
 
 def _as_int(raw: object) -> int:

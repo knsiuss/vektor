@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -76,10 +77,10 @@ async def stream_events(
         # because the framework cancels this task as soon as the reader goes away.
         with anyio.CancelScope(shield=True):
             try:
-                try:
-                    await stream.aclose()
-                except Exception:  # noqa: BLE001 - the stream may already be finished
-                    pass
+                closer = getattr(stream, "aclose", None)
+                if closer is not None:
+                    with suppress(Exception):  # the stream may already be finished
+                        await closer()
                 if turn.finished:
                     await session.commit()
                 elif turn.failed or not turn.conversation_id or not turn.text.strip():
@@ -97,10 +98,8 @@ async def stream_events(
                         await session.rollback()
             except Exception:
                 logger.exception("stream_finalize_failed conversation=%s", turn.conversation_id)
-                try:
+                with suppress(Exception):  # nothing more can be done for this session
                     await session.rollback()
-                except Exception:  # noqa: BLE001 - nothing more can be done for this session
-                    pass
             finally:
                 if recorder is not None:
                     await recorder.flush()

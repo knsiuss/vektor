@@ -2,6 +2,9 @@
 
 import { useParams } from "next/navigation";
 import { FormEvent, useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import "@/app/ops.css";
 
 interface WidgetConfig {
   name: string;
@@ -121,38 +124,42 @@ export default function EmbedWidgetPage() {
   const primaryColor = config?.theme?.primary_color ?? "#2563eb";
 
   return (
-    <div className="flex h-screen flex-col bg-white text-slate-900">
-      <header className="px-4 py-3 text-sm font-semibold text-white" style={{ backgroundColor: primaryColor }}>
+    <div style={{ display: "flex", flexDirection: "column", height: "100vh", background: "#fff", color: "#0f172a", fontFamily: "system-ui, sans-serif" }}>
+      <header style={{ padding: "12px 16px", fontSize: 14, fontWeight: 600, color: "#fff", backgroundColor: primaryColor }}>
         {config?.name ?? "Assistant"}
       </header>
-      <div className="flex-1 space-y-3 overflow-y-auto p-4 text-sm">
+      <div style={{ flex: 1, overflowY: "auto", padding: 14, display: "flex", flexDirection: "column", gap: 10, fontSize: 13 }}>
         {messages.map((m) => (
-          <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
+          <div key={m.id} style={{ display: "flex", justifyContent: m.role === "user" ? "flex-end" : "flex-start" }}>
             <div
-              className={`max-w-[82%] rounded-2xl px-3.5 py-2 whitespace-pre-wrap ${
-                m.role === "user" ? "text-white" : "bg-slate-100 text-slate-900"
-              }`}
-              style={m.role === "user" ? { backgroundColor: primaryColor } : undefined}
+              className="ops-md-bubble"
+              style={{
+                maxWidth: "82%",
+                borderRadius: 14,
+                padding: "9px 13px",
+                backgroundColor: m.role === "user" ? primaryColor : "#f1f5f9",
+                color: m.role === "user" ? "#fff" : "#0f172a",
+                lineHeight: 1.5,
+              }}
             >
-              {m.content || "..."}
+              <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.content || "..."}</ReactMarkdown>
             </div>
           </div>
         ))}
         <div ref={endRef} />
       </div>
-      <form onSubmit={handleSubmit} className="flex gap-2 border-t border-slate-200 p-3">
+      <form onSubmit={handleSubmit} style={{ display: "flex", gap: 8, borderTop: "1px solid #e2e8f0", padding: 10 }}>
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
           placeholder="Tulis pertanyaan..."
-          className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none"
+          style={{ flex: 1, borderRadius: 8, border: "1px solid #cbd5e1", padding: "8px 12px", fontSize: 13 }}
           disabled={loading}
         />
         <button
           type="submit"
           disabled={loading || !input.trim()}
-          className="rounded-lg px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-          style={{ backgroundColor: primaryColor }}
+          style={{ borderRadius: 8, border: "none", padding: "8px 14px", fontSize: 13, fontWeight: 600, color: "#fff", backgroundColor: primaryColor, cursor: "pointer", opacity: loading || !input.trim() ? 0.5 : 1 }}
         >
           Kirim
         </button>

@@ -1,9 +1,10 @@
 from modules.widgets.repository import is_origin_allowed
 
 
-def test_origin_allowed_empty_list_permits_any() -> None:
-    assert is_origin_allowed("https://shop.example.com", []) is True
-    assert is_origin_allowed(None, []) is True
+def test_origin_allowed_empty_list_permits_nothing() -> None:
+    """An unconfigured allowlist must not mean "every site on the internet"."""
+    assert is_origin_allowed("https://shop.example.com", []) is False
+    assert is_origin_allowed(None, []) is False
 
 
 def test_origin_allowed_exact_wildcard_and_port() -> None:

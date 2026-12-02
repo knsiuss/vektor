@@ -37,7 +37,9 @@ def upgrade() -> None:
             sa.Column("ref_id", sa.String(64), nullable=False),
             sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         )
-        op.create_index("ix_credit_ledger_tenant_created", "credit_ledger", ["tenant_id", "created_at"])
+        op.create_index(
+            "ix_credit_ledger_tenant_created", "credit_ledger", ["tenant_id", "created_at"]
+        )
     if "credit_reservations" not in existing:
         op.create_table(
             "credit_reservations",

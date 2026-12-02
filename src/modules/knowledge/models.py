@@ -1,18 +1,10 @@
-from datetime import UTC, datetime
-from uuid import uuid4
+from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from core.database import Base
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _new_uuid() -> str:
-    return str(uuid4())
+from core.models import new_uuid, utc_now
 
 
 class KnowledgeDocument(Base):
@@ -23,7 +15,7 @@ class KnowledgeDocument(Base):
         UniqueConstraint("tenant_id", "content_hash", name="uq_knowledge_documents_tenant_hash"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     source: Mapped[str] = mapped_column(String(255), nullable=False, default="manual")
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -35,13 +27,13 @@ class KnowledgeDocument(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        default=_utc_now,
+        default=utc_now,
     )
     source_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     last_synced_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        default=_utc_now,
+        default=utc_now,
     )
 
     chunks: Mapped[list["KnowledgeChunk"]] = relationship(
@@ -65,7 +57,7 @@ class DocumentGrant(Base):
         UniqueConstraint("document_id", "grantee_id", name="uq_document_grants_doc_grantee"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     document_id: Mapped[str] = mapped_column(
         String(36),
         ForeignKey("knowledge_documents.id", ondelete="CASCADE"),
@@ -79,7 +71,7 @@ class DocumentGrant(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        default=_utc_now,
+        default=utc_now,
     )
 
     document: Mapped[KnowledgeDocument] = relationship(back_populates="grants")
@@ -89,8 +81,11 @@ class KnowledgeChunk(Base):
     """Represents an indexed text segment and its vector embedding."""
 
     __tablename__ = "knowledge_chunks"
+    __table_args__ = (
+        Index("ix_knowledge_chunks_document_chunk", "document_id", "chunk_index"),
+    )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     document_id: Mapped[str] = mapped_column(
         String(36),
         ForeignKey("knowledge_documents.id", ondelete="CASCADE"),

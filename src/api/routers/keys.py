@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.dependencies import get_db_session, get_principal, get_settings
 from api.security import SlidingWindowRateLimiter
-from core.config.settings import Settings
+from core.config.settings import Settings, deployment_secret
 from modules.billing.ledger import CreditLedgerService
 from modules.identity.principal import Principal
 from modules.llm_gateway.models import ProviderKey
@@ -23,11 +23,19 @@ _KEY_WRITE_LIMITER = SlidingWindowRateLimiter(max_requests=10, window_seconds=60
 
 
 def _master_key(settings: Settings) -> str:
-    if settings.kms_master_key is not None and settings.kms_master_key.get_secret_value().strip():
-        return settings.kms_master_key.get_secret_value().strip()
-    if settings.llm_api_key is not None and settings.llm_api_key.get_secret_value().strip():
-        return settings.llm_api_key.get_secret_value().strip()
-    return "vektor-dev-kms-master-key"
+    """Deployment key-encryption key for stored provider keys.
+
+    Deliberately a single, dedicated knob: falling back to the upstream LLM key couples
+    unrelated secrets, and a literal default would make every stored key readable by
+    anyone with the source.
+    """
+    secret = deployment_secret(settings)
+    if secret:
+        return secret
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="BYOK vault is not configured: set VEKTOR_KMS_MASTER_KEY.",
+    )
 
 
 class KeyCreateIn(BaseModel):

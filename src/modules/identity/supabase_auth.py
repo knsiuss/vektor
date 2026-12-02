@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import logging
-import os
 from functools import lru_cache
-from pathlib import Path
 from typing import Any
 
 import jwt
@@ -15,20 +13,6 @@ from jwt import PyJWKClient
 from modules.identity.principal import ROLE_MEMBER, Principal
 
 logger = logging.getLogger(__name__)
-
-
-def is_supabase_configured() -> bool:
-    """True when this deployment expects Supabase-issued tokens (env or .env file)."""
-    keys = ("VEKTOR_SUPABASE_URL", "SUPABASE_URL", "VEKTOR_SUPABASE_JWT_SECRET", "SUPABASE_JWT_SECRET")
-    if any(os.getenv(name) for name in keys):
-        return True
-    try:
-        from dotenv import dotenv_values
-
-        values = dotenv_values(".env")
-    except Exception:  # noqa: BLE001 - a missing dotenv file simply means "not configured"
-        return False
-    return any(values.get(name) for name in keys)
 
 
 def extract_bearer_jwt(request: Request) -> str | None:
@@ -45,22 +29,22 @@ def _jwks_client(jwks_url: str) -> PyJWKClient:
     return PyJWKClient(jwks_url, cache_keys=True)
 
 
-def verify_supabase_jwt(token: str, *, secret: str | None = None) -> Principal | None:
-    """Verify a Supabase JWT (ES256/RS256 via JWKS or HS256 via secret) and return a Principal."""
-    payload: dict[str, Any] | None = None
-    supabase_url = (
-        os.getenv("VEKTOR_SUPABASE_URL")
-        or os.getenv("SUPABASE_URL")
-        or os.getenv("NEXT_PUBLIC_SUPABASE_URL")
-    )
-    if not supabase_url:
-        from dotenv import dotenv_values
+def verify_supabase_jwt(
+    token: str,
+    *,
+    secret: str | None = None,
+    supabase_url: str | None = None,
+) -> Principal | None:
+    """Verify a Supabase JWT and return a Principal, or None when it is not acceptable.
 
-        env_path = Path(__file__).resolve().parents[3] / ".env"
-        env_vals = dotenv_values(env_path)
-        supabase_url = env_vals.get("VEKTOR_SUPABASE_URL") or env_vals.get("SUPABASE_URL")
-    if supabase_url:
-        jwks_url = f"{supabase_url.rstrip('/')}/auth/v1/.well-known/jwks.json"
+    Both inputs come from `Settings`, so "is Supabase configured" has exactly one answer:
+    a deployment that verifies tokens can never simultaneously allow open access.
+    """
+    url = (supabase_url or "").strip().rstrip("/")
+    payload: dict[str, Any] | None = None
+
+    if url:
+        jwks_url = f"{url}/auth/v1/.well-known/jwks.json"
         try:
             signing_key = _jwks_client(jwks_url).get_signing_key_from_jwt(token)
             payload = jwt.decode(
@@ -68,29 +52,29 @@ def verify_supabase_jwt(token: str, *, secret: str | None = None) -> Principal |
                 signing_key.key,
                 algorithms=["ES256", "RS256"],
                 audience="authenticated",
+                issuer=f"{url}/auth/v1",
                 leeway=60,
+                options={"require": ["exp", "sub"]},
             )
         except jwt.PyJWTError as exc:
-            logger.warning("supabase_jwks_decode_failed: %s", exc)
-            payload = None
-
-    if payload is None:
-        jwt_secret = (
-            secret
-            or os.getenv("VEKTOR_SUPABASE_JWT_SECRET")
-            or os.getenv("SUPABASE_JWT_SECRET")
-        )
-        if not jwt_secret:
+            # No asymmetric key matched. Do not silently switch to the shared secret:
+            # a token crafted with a bogus `kid` would otherwise be judged under HS256.
+            logger.warning("supabase_jwks_decode_failed: %s", type(exc).__name__)
             return None
+    elif secret:
         try:
             payload = jwt.decode(
                 token,
-                jwt_secret,
+                secret,
                 algorithms=["HS256"],
                 audience="authenticated",
+                leeway=60,
+                options={"require": ["exp", "sub"]},
             )
         except jwt.PyJWTError:
             return None
+    else:
+        return None
 
     sub = payload.get("sub")
     if not isinstance(sub, str) or not sub.strip():

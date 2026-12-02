@@ -32,12 +32,6 @@ class Settings(BaseSettings):
         default="sqlite+aiosqlite:///./vektor.db",
         min_length=1,
     )
-    health_database_timeout_seconds: float = Field(
-        default=2.0,
-        gt=0.0,
-        le=30.0,
-    )
-
     llm_provider_name: str = Field(default="openrouter", min_length=1)
     llm_base_url: str = Field(
         default="https://openrouter.ai/api/v1",
@@ -98,12 +92,10 @@ class Settings(BaseSettings):
     agent_max_history_messages: int = Field(default=20, ge=1, le=100)
     agent_max_history_tokens: int = Field(default=3500, ge=256, le=32000)
     agent_max_tool_iterations: int = Field(default=3, ge=1, le=10)
-    tool_default_top_k: int = Field(default=4, ge=1, le=10)
 
     retrieval_min_score_explicit: float = Field(default=0.05, ge=0.0, le=1.0)
     retrieval_min_score_always: float = Field(default=0.25, ge=0.0, le=1.0)
     retrieval_min_score_agentic: float = Field(default=0.28, ge=0.0, le=1.0)
-    retrieval_tool_min_score: float = Field(default=0.25, ge=0.0, le=1.0)
     retrieval_max_context_tokens: int = Field(default=2000, ge=256, le=16000)
     retrieval_relative_score_ratio: float = Field(default=0.6, ge=0.0, le=1.0)
     retrieval_stale_days: int = Field(default=180, ge=1, le=3650)
@@ -190,3 +182,17 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """Return a cached singleton instance of application settings."""
     return Settings()
+
+
+def deployment_secret(settings: Settings) -> str:
+    """One deployment key for secrets at rest, or "" when the operator set none.
+
+    `VEKTOR_KMS_MASTER_KEY` is preferred; `VEKTOR_AUTH_SESSION_SECRET` is accepted so a
+    login-enabled deployment does not need a second secret. Anything else (an upstream
+    provider key, or a literal default) would make stored secrets rotatable by accident
+    or readable from the source.
+    """
+    for candidate in (settings.kms_master_key, settings.auth_session_secret):
+        if candidate is not None and candidate.get_secret_value().strip():
+            return candidate.get_secret_value().strip()
+    return ""

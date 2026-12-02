@@ -1,30 +1,11 @@
 from pathlib import Path
 
-from modules.artifacts.evidence import truncate_source_snippet, validate_ir_evidence
+from modules.artifacts.evidence import truncate_source_snippet
 from modules.artifacts.renderer import (
     ArtifactRenderPipeline,
     compute_render_cache_key,
     verify_pdf_bytes,
 )
-
-
-def test_validate_ir_evidence_flags_unverified_numbers() -> None:
-    ir = {
-        "schema_version": 1,
-        "blocks": [
-            {
-                "id": "b1",
-                "type": "paragraph",
-                "spans": [{"text": "Omzet naik 12,4%"}],
-            },
-            {
-                "id": "b2",
-                "type": "paragraph",
-                "spans": [{"text": "Laba "}, {"text": "Rp 500", "evidence": "ev_1"}],
-            },
-        ],
-    }
-    assert validate_ir_evidence(ir) == ["b1"]
 
 
 def test_truncate_source_snippet() -> None:

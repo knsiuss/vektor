@@ -1,10 +1,10 @@
-from datetime import UTC, datetime
-from uuid import uuid4
+from datetime import datetime
 
 from sqlalchemy import DateTime, Float, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from core.database import Base
+from core.models import new_uuid, utc_now
 
 KIND_CHAT = "chat"
 KIND_REWRITE = "rewrite"
@@ -12,12 +12,6 @@ KIND_EMBEDDING = "embedding"
 KIND_VISION = "vision"
 
 
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _new_uuid() -> str:
-    return str(uuid4())
 
 
 class UsageEvent(Base):
@@ -29,7 +23,7 @@ class UsageEvent(Base):
         Index("ix_usage_events_tenant_user_created", "tenant_id", "user_id", "created_at"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
     user_id: Mapped[str] = mapped_column(String(128), nullable=False)
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -39,7 +33,7 @@ class UsageEvent(Base):
     completion_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utc_now
+        DateTime(timezone=True), nullable=False, default=utc_now
     )
 
 
@@ -51,14 +45,14 @@ class ToolUsageEvent(Base):
         Index("ix_tool_usage_tenant_user_created", "tenant_id", "user_id", "created_at"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
     user_id: Mapped[str] = mapped_column(String(128), nullable=False)
     tool_name: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     status: Mapped[str] = mapped_column(String(24), nullable=False)
     duration_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utc_now
+        DateTime(timezone=True), nullable=False, default=utc_now
     )
 
 
@@ -70,7 +64,7 @@ class MessageFeedback(Base):
         Index("ix_message_feedback_tenant_user_created", "tenant_id", "user_id", "created_at"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
     user_id: Mapped[str] = mapped_column(String(128), nullable=False)
     conversation_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -78,7 +72,7 @@ class MessageFeedback(Base):
     rating: Mapped[str] = mapped_column(String(16), nullable=False)
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utc_now
+        DateTime(timezone=True), nullable=False, default=utc_now
     )
 
 
@@ -91,5 +85,5 @@ class TenantBudget(Base):
     monthly_token_limit: Mapped[int] = mapped_column(Integer, nullable=False)
     warn_ratio: Mapped[float] = mapped_column(Float, nullable=False, default=0.8)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utc_now, onupdate=_utc_now
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
     )

@@ -17,13 +17,13 @@ def _client(handler: httpx.MockTransport) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=handler)
 
 
-async def test_openai_compatible_listing_marks_free_models_and_sorts_them_first() -> None:
-    """Zero pricing means free; free entries must lead the list for the free-tier default."""
+async def test_openai_compatible_listing_sorts_by_id_and_keeps_context_length() -> None:
+    """The catalogue is ordered by id so repeated lookups render identically."""
     payload = {
         "data": [
-            {"id": "paid-model", "pricing": {"prompt": "0.000003", "completion": "0.000015"}},
-            {"id": "free-model", "pricing": {"prompt": "0", "completion": "0"}},
-            {"id": "unknown-model"},
+            {"id": "paid-model", "context_length": 128000},
+            {"id": "free-model"},
+            {"id": "unknown-model", "max_context_length": 32000},
         ]
     }
     transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
@@ -36,15 +36,13 @@ async def test_openai_compatible_listing_marks_free_models_and_sorts_them_first(
             client=client,
         )
 
-    assert [model.id for model in models] == ["free-model", "unknown-model", "paid-model"]
-    assert models[0].is_free is True
-    assert models[1].is_free is None
-    assert models[2].prompt_price_per_million == 3.0
-    assert models[2].completion_price_per_million == 15.0
+    assert [model.id for model in models] == ["free-model", "paid-model", "unknown-model"]
+    assert models[1].context_length == 128000
+    assert models[2].context_length == 32000
 
 
-async def test_free_suffix_marks_a_model_free_when_pricing_is_absent() -> None:
-    """Providers that omit pricing but suffix `:free` still get the free badge."""
+async def test_a_provider_that_publishes_no_metadata_still_yields_ids() -> None:
+    """A bare id list is enough to populate the picker; nothing else is invented."""
     payload = {"data": [{"id": "vendor/thing:free"}]}
     transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
 
@@ -56,7 +54,9 @@ async def test_free_suffix_marks_a_model_free_when_pricing_is_absent() -> None:
             client=client,
         )
 
-    assert models[0].is_free is True
+    assert models[0].id == "vendor/thing:free"
+    assert models[0].name == "vendor/thing:free"
+    assert models[0].context_length is None
 
 
 async def test_anthropic_listing_uses_its_own_headers_and_shape() -> None:

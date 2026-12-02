@@ -179,29 +179,74 @@ button, select, textarea, input { font-family: inherit; font-size: inherit; }
 .delete-conversation:hover { color: var(--color-danger); }
 
 .sidebar-utilities {
-  padding: 16px 20px 12px 20px;
+  padding: 10px 14px 8px 14px;
   border-top: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 .sidebar-utilities button,
 .sidebar-utilities a {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  margin-bottom: 4px;
+  gap: 9px;
+  padding: 7px 10px;
+  margin-bottom: 0;
   border: none;
   background: transparent;
   border-radius: var(--radius-md);
   cursor: pointer;
   text-align: left;
   text-decoration: none;
-  font-size: 14px;
-  color: var(--color-ink);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-muted);
   box-sizing: border-box;
+  transition: background 120ms ease, color 120ms ease;
 }
 .sidebar-utilities button:hover,
-.sidebar-utilities a:hover { background: var(--color-surface); }
+.sidebar-utilities a:hover,
+.sidebar-utilities button.is-active {
+  background: var(--color-surface);
+  color: var(--color-ink);
+}
+.sidebar-user-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+.sidebar-user-row .v-user {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.sidebar-user-row .v-user-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-signout {
+  flex-shrink: 0;
+  padding: 7px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.sidebar-signout:hover { background: var(--color-surface); color: var(--color-ink); }
+.sidebar-bottom .v-status-card {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
 
 .backend-status {
   width: 100%;
@@ -428,9 +473,10 @@ main.view-main { display: block; }
 
 
 .grounding-banner svg { flex-shrink: 0; margin-top: 2px; }
+.grounding-banner > div { min-width: 0; flex: 1; overflow-wrap: anywhere; word-break: break-word; }
 .grounding-banner strong { display: block; margin-bottom: 4px; font-size: 13px; }
 .grounding-banner ul { margin: 0; padding-left: 18px; display: grid; gap: 3px; }
-.grounding-banner code { margin-right: 4px; }
+.grounding-banner code { margin-right: 4px; white-space: pre-wrap; word-break: break-word; }
 
 .reasoning-trace {
   margin: 8px 0 12px 0;

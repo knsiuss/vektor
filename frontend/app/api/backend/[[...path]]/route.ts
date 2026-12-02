@@ -6,7 +6,19 @@ import { parseExtraHeaders } from "@/lib/headers";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+/**
+ * Hosts that mean "the machine the browser runs on". Enumerating a few literals missed
+ * 0.0.0.0, 127.0.0.2 and friends, so a saved local backend could win on a deployed host.
+ */
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if (host === "::1" || host === "0:0:0:0:0:0:0:1" || host === "::") return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!v4) return false;
+  const [a, b] = [Number(v4[1]), Number(v4[2])];
+  return a === 127 || (a === 0 && b === 0);
+}
 
 /** A saved localhost backend is meaningless on a deployed host; fall back to the server default. */
 function usableBackendHeader(request: NextRequest): string | null {
@@ -19,7 +31,7 @@ function usableBackendHeader(request: NextRequest): string | null {
     return raw;
   }
   const pageHost = request.nextUrl.hostname;
-  if (LOOPBACK_HOSTS.has(host) && !LOOPBACK_HOSTS.has(pageHost)) return null;
+  if (isLoopbackHost(host) && !isLoopbackHost(pageHost)) return null;
   return raw;
 }
 

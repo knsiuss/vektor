@@ -165,8 +165,11 @@ Sudah dikerjakan:
   Keduanya menerima `since` dan `until`.
 - Migrasi `0004_usage_events`. Menutup temuan audit #8.
 
-Keterbatasan: yang tercatat hanya token yang dilaporkan provider; belum ada konversi ke biaya
-(harga per model), dan panggilan yang gagal sebelum provider membalas tidak tercatat.
-Event yang gagal disimpan hilang (best effort).
+Keterbatasan: yang tercatat hanya token yang dilaporkan provider; panggilan yang gagal sebelum
+provider membalas tidak tercatat. Event yang gagal disimpan hilang (best effort).
 
-Belum (Fase 5+): RLS Postgres, OIDC/JWT, grant per role, harga per model.
+Sengaja tanpa tabel harga: angka biaya hanya akan benar selama tabel itu disegarkan, dan
+tabel yang basi lebih menyesatkan daripada token mentah. Biaya dalam mata uang dikerjakan di
+sisi laporan, bukan di jalur request.
+
+Belum (Fase 5+): RLS Postgres, OIDC/JWT, grant per role.

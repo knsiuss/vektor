@@ -1,7 +1,5 @@
 import hashlib
 import json
-import math
-import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
@@ -11,14 +9,11 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from core.config.settings import get_settings
 from modules.identity.principal import DEV_PRINCIPAL, Principal
+from modules.knowledge import scoring
 from modules.knowledge.chunker import chunk_text, semantic_chunk_text
 from modules.knowledge.models import DocumentGrant, KnowledgeChunk, KnowledgeDocument
 from modules.knowledge.schemas import DocumentSummary, RetrievedChunk
 from modules.model_gateway.embeddings import EmbeddingProvider
-
-_TOKEN_RE = re.compile(r"[a-z0-9_]+")
-_SEMANTIC_WEIGHT = 0.75
-_LEXICAL_WEIGHT = 0.25
 
 
 class DuplicateDocumentError(Exception):
@@ -328,6 +323,10 @@ class KnowledgeRepository:
         clean_query = query.strip()
         if not clean_query:
             return []
+        # An empty corpus is common (a tenant that has uploaded nothing yet). Checking it
+        # with one indexed query keeps a whole embedding round trip off the turn.
+        if not await self._has_visible_chunks(document_ids):
+            return []
 
         query_vector = await self._embed_query(clean_query)
         if self._is_postgres():
@@ -339,10 +338,22 @@ class KnowledgeRepository:
                 document_ids=document_ids,
             )
 
-        stmt = select(KnowledgeChunk, KnowledgeDocument.title).join(
-            KnowledgeDocument,
-            KnowledgeDocument.id == KnowledgeChunk.document_id,
-        ).where(self._visible_filter())
+        stmt = (
+            select(
+                KnowledgeChunk.document_id,
+                KnowledgeChunk.chunk_index,
+                KnowledgeChunk.content,
+                KnowledgeChunk.embedding_json,
+                KnowledgeDocument.title,
+                KnowledgeDocument.last_synced_at,
+                KnowledgeDocument.embedding_model,
+            )
+            .join(
+                KnowledgeDocument,
+                KnowledgeDocument.id == KnowledgeChunk.document_id,
+            )
+            .where(self._visible_filter())
+        )
         if document_ids:
             stmt = stmt.where(KnowledgeChunk.document_id.in_(list(document_ids)))
 
@@ -350,24 +361,35 @@ class KnowledgeRepository:
         if not rows:
             return []
 
-        query_tokens = set(_TOKEN_RE.findall(clean_query.lower()))
+        query_tokens = scoring.tokens(clean_query)
+        query_norm = scoring.norm(query_vector)
 
         scored: list[RetrievedChunk] = []
-        for chunk, doc_title in rows:
-            chunk_vector = _parse_vector(chunk.embedding_json)
-            semantic = max(0.0, _cosine_similarity(query_vector, chunk_vector))
-            lexical = _lexical_overlap(query_tokens, chunk.content)
-            combined = round(
-                (_SEMANTIC_WEIGHT * semantic) + (_LEXICAL_WEIGHT * lexical),
-                4,
+        for row in rows:
+            version = row.last_synced_at.isoformat() if row.last_synced_at else ""
+            vector = scoring.cached(
+                (
+                    row.document_id,
+                    version,
+                    row.embedding_model,
+                    row.chunk_index,
+                ),
+                row.embedding_json,
             )
+            semantic = scoring.cosine(query_vector, query_norm, vector)
+            # The lexical term cannot exceed 1.0, so a chunk that fails on that
+            # bound cannot reach min_score however well its text overlaps.
+            if scoring.best_possible(semantic) < min_score:
+                continue
+            lexical = scoring.lexical(query_tokens, row.content)
+            combined = scoring.combined(semantic, lexical)
             if combined >= min_score:
                 scored.append(
                     RetrievedChunk(
-                        document_id=chunk.document_id,
-                        document_title=doc_title,
-                        chunk_index=chunk.chunk_index,
-                        content=chunk.content,
+                        document_id=row.document_id,
+                        document_title=row.title,
+                        chunk_index=row.chunk_index,
+                        content=row.content,
                         semantic_score=round(semantic, 4),
                         lexical_score=round(lexical, 4),
                         score=combined,
@@ -376,6 +398,18 @@ class KnowledgeRepository:
 
         scored.sort(key=lambda item: item.score, reverse=True)
         return scored[:top_k]
+
+    async def _has_visible_chunks(self, document_ids: Sequence[str] | None) -> bool:
+        """True when at least one readable chunk exists, without loading any of them."""
+        stmt = (
+            select(KnowledgeChunk.id)
+            .join(KnowledgeDocument, KnowledgeDocument.id == KnowledgeChunk.document_id)
+            .where(self._visible_filter())
+            .limit(1)
+        )
+        if document_ids:
+            stmt = stmt.where(KnowledgeChunk.document_id.in_(list(document_ids)))
+        return (await self._session.execute(stmt)).first() is not None
 
     async def _find_by_hash(self, content_hash: str) -> KnowledgeDocument | None:
         """Dedupe within the tenant: identical content is allowed in another tenant."""
@@ -490,8 +524,8 @@ class KnowledgeRepository:
             "q_vec": vec_literal,
             "dims": dims,
             "query": query,
-            "sem_w": _SEMANTIC_WEIGHT,
-            "lex_w": _LEXICAL_WEIGHT,
+            "sem_w": scoring.SEMANTIC_WEIGHT,
+            "lex_w": scoring.LEXICAL_WEIGHT,
             "min_score": min_score,
             "top_k": top_k,
             "tenant_id": self._principal.tenant_id,
@@ -514,31 +548,3 @@ class KnowledgeRepository:
             )
             for row in rows
         ]
-
-
-def _parse_vector(raw_json: str) -> list[float]:
-    parsed = json.loads(raw_json)
-    if not isinstance(parsed, list):
-        return []
-    return [float(val) for val in parsed]
-
-
-def _cosine_similarity(vec_a: Sequence[float], vec_b: Sequence[float]) -> float:
-    if not vec_a or len(vec_a) != len(vec_b):
-        return 0.0
-    dot = sum(a * b for a, b in zip(vec_a, vec_b, strict=True))
-    norm_a = math.sqrt(sum(a * a for a in vec_a))
-    norm_b = math.sqrt(sum(b * b for b in vec_b))
-    if norm_a == 0.0 or norm_b == 0.0:
-        return 0.0
-    return dot / (norm_a * norm_b)
-
-
-def _lexical_overlap(query_tokens: set[str], content: str) -> float:
-    if not query_tokens:
-        return 0.0
-    doc_tokens = set(_TOKEN_RE.findall(content.lower()))
-    if not doc_tokens:
-        return 0.0
-    matched = len(query_tokens & doc_tokens)
-    return matched / len(query_tokens)

@@ -54,7 +54,8 @@ def rerank_chunks(
         scored.append((rerank_score, chunk))
 
     scored.sort(key=lambda pair: pair[0], reverse=True)
-    return [chunk for _score, chunk in scored[:top_k]]
+    # Carry the rerank score: downstream pruning and CRAG grading order by chunk.score.
+    return [chunk.model_copy(update={"score": round(s, 4)}) for s, chunk in scored[:top_k]]
 
 
 @runtime_checkable

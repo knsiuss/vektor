@@ -17,6 +17,7 @@ Status = Literal["answer", "clarify", "unknown"]
 
 STATUS_MARKER = re.compile(r"<<\s*status\s*=\s*([a-zA-Z]+)\s*>>", re.IGNORECASE)
 _FENCE = re.compile(r"^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$", re.IGNORECASE)
+_FENCED_BLOCK = re.compile(r"```[\s\S]*?```")
 MAX_OPTIONS = 4
 
 
@@ -58,7 +59,9 @@ def parse_assistant_output(raw: str) -> AssistantEnvelope:
 
     working = text
     status = "answer"
-    match = STATUS_MARKER.search(working)
+    # A model quoting a marker inside a code fence (a runbook example, say) has not
+    # changed the turn's status; only markers in prose count.
+    match = STATUS_MARKER.search(_mask_fenced(working))
     if match:
         status = match.group(1).lower()
         working = working[match.end() :]
@@ -73,6 +76,11 @@ def parse_assistant_output(raw: str) -> AssistantEnvelope:
         return _normalize(status, payload)
 
     return _normalize(status, {"answer": body})
+
+
+def _mask_fenced(text: str) -> str:
+    """Blank fenced code, preserving offsets, so quoted markers stay inert."""
+    return _FENCED_BLOCK.sub(lambda match: " " * (match.end() - match.start()), text)
 
 
 def strip_status_markers(text: str) -> str:

@@ -552,13 +552,10 @@ erDiagram
         string tier
         int context_window
         string caps_json
-        int price_in_micros
-        int price_out_micros
-        int price_cache_write_micros
         string status
     }
 ```
-_Subset of columns:_ `workflows` (9 of 11 columns shown), `workflow_runs` (9 of 12 columns shown), `provider_settings` (9 of 13 columns shown), `provider_profiles` (9 of 11 columns shown), `provider_keys` (9 of 11 columns shown), `model_registry` (9 of 13 columns shown).
+_Subset of columns:_ `workflows` (9 of 11 columns shown), `workflow_runs` (9 of 12 columns shown), `provider_settings` (9 of 13 columns shown), `provider_profiles` (9 of 11 columns shown), `provider_keys` (9 of 11 columns shown), `model_registry` (7 of 9 columns shown).
 
 
 Schema changes go through Alembic migrations in `migrations/versions/` (see [section 11](#11-what-is-wired-in-and-what-is-not) for a problem with the current chain).

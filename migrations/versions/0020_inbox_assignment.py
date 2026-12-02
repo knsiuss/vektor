@@ -12,8 +12,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    inspector = sa.inspect(op.get_bind())
-    columns = {column["name"] for column in inspector.get_columns("channel_sessions")}
+    columns = {column["name"] for column in sa.inspect(op.get_bind()).get_columns("channel_sessions")}
     if "assigned_agent_id" in columns:
         return
     op.add_column(

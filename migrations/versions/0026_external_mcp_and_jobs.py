@@ -46,14 +46,21 @@ def upgrade() -> None:
             sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
             sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         )
-        op.create_index("ix_ingestion_jobs_tenant_status", "ingestion_jobs", ["tenant_id", "status"])
+        op.create_index(
+            "ix_ingestion_jobs_tenant_status", "ingestion_jobs", ["tenant_id", "status"]
+        )
 
     if inspector.has_table("knowledge_documents"):
         cols = {c["name"] for c in inspector.get_columns("knowledge_documents")}
         for col_name in ("doc_type", "service", "environment"):
             if col_name not in cols:
-                op.add_column("knowledge_documents", sa.Column(col_name, sa.String(64), nullable=True))
-                op.create_index(f"ix_knowledge_documents_{col_name}", "knowledge_documents", [col_name])
+                op.add_column(
+                    "knowledge_documents",
+                    sa.Column(col_name, sa.String(64), nullable=True),
+                )
+                op.create_index(
+                    f"ix_knowledge_documents_{col_name}", "knowledge_documents", [col_name]
+                )
 
 
 def downgrade() -> None:
@@ -62,7 +69,10 @@ def downgrade() -> None:
         cols = {c["name"] for c in inspector.get_columns("knowledge_documents")}
         for col_name in ("environment", "service", "doc_type"):
             if col_name in cols:
-                op.drop_index(f"ix_knowledge_documents_{col_name}", table_name="knowledge_documents")
+                op.drop_index(
+                    f"ix_knowledge_documents_{col_name}",
+                    table_name="knowledge_documents",
+                )
                 op.drop_column("knowledge_documents", col_name)
     if inspector.has_table("ingestion_jobs"):
         op.drop_index("ix_ingestion_jobs_tenant_status", table_name="ingestion_jobs")

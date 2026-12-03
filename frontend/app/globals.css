@@ -1325,3 +1325,17 @@ nextjs-portal { pointer-events: none !important; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
+
+.streaming-code {
+  margin: 0;
+  padding: 18px 20px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  /* Let the page grow and follow the code; a nested scrollbar trapped the wheel. */
+  max-height: none;
+  overflow: visible;
+}
+.code-block.is-streaming { background: var(--color-card); }

@@ -143,7 +143,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         resolved_settings.dev_bypass_auth or not auth_configured
     )
     dev_bypass = resolved_settings.app_env == "development" and resolved_settings.dev_bypass_auth
-    limiter = build_rate_limiter(resolved_settings)
+    limiter = build_rate_limiter(
+        resolved_settings,
+        max_requests=(
+            resolved_settings.dev_rate_limit_per_minute if dev_bypass else None
+        ),
+    )
 
     application = FastAPI(
         title=resolved_settings.app_name,

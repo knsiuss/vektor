@@ -118,7 +118,7 @@ async def test_detail_reports_prompt_window_usage() -> None:
     context = detail["context"]
     assert context["total_messages"] == 2
     assert context["included_messages"] == 2
-    assert context["limit_tokens"] == 3500
+    assert context["limit_tokens"] == 12000
     assert context["used_tokens"] > 0
 
 

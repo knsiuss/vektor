@@ -84,6 +84,8 @@ class Settings(BaseSettings):
 
     api_keys: str = Field(default="")
     rate_limit_per_minute: int = Field(default=60, ge=1, le=10_000)
+    # Local development fans out several fetches per page load; 60/min trips constantly.
+    dev_rate_limit_per_minute: int = Field(default=600, ge=1, le=100_000)
     # Comma-separated browser origins allowed to call the API directly (large uploads).
     cors_origins: str = ""
 
@@ -91,7 +93,7 @@ class Settings(BaseSettings):
     max_upload_bytes: int = Field(default=100 * 1024 * 1024, ge=0)
 
     agent_max_history_messages: int = Field(default=20, ge=1, le=100)
-    agent_max_history_tokens: int = Field(default=3500, ge=256, le=32000)
+    agent_max_history_tokens: int = Field(default=12000, ge=256, le=32000)
     agent_max_tool_iterations: int = Field(default=3, ge=1, le=10)
 
     retrieval_min_score_explicit: float = Field(default=0.05, ge=0.0, le=1.0)

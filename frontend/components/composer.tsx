@@ -80,6 +80,7 @@ export function Composer({
   sourcesOpen,
   onToggleSources,
   sourcesPanel,
+  showReasoningEffort = true,
 }: {
   value: string;
   onValueChange: (value: string) => void;
@@ -114,6 +115,8 @@ export function Composer({
   onToggleSources?: () => void;
   /** Panel rendered above the footer, anchored to the bottom-right corner. */
   sourcesPanel?: ReactNode;
+  /** Hidden when the selected model does not take a reasoning effort. */
+  showReasoningEffort?: boolean;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -340,9 +343,11 @@ export function Composer({
             title="Model and reasoning effort"
           >
             <span className="composer-model">{model ? shortModelName(model) : "No model"}</span>
-            <span className="composer-effort-label">
-              {reasoningEffort ? REASONING_LABELS[reasoningEffort] : "Effort"}
-            </span>
+            {showReasoningEffort && (
+              <span className="composer-effort-label">
+                {reasoningEffort ? REASONING_LABELS[reasoningEffort] : "Effort"}
+              </span>
+            )}
           </button>
           {sourcesPanel}
           {modelMenuOpen && (
@@ -352,29 +357,33 @@ export function Composer({
                 <small>{model ?? "Pick one in Settings"}</small>
                 <span className="composer-model-menu-check" aria-hidden="true">&#10003;</span>
               </div>
-              <div className="composer-model-menu-row is-static">
-                <span>Effort</span>
-                <span className="composer-model-menu-value">
-                  {reasoningEffort ? REASONING_LABELS[reasoningEffort] : "Off"}
-                </span>
-              </div>
-              <div className="composer-model-menu-options" role="group" aria-label="Reasoning effort">
-                {(["", "low", "medium", "high"] as const).map((option) => {
-                  const selected = (reasoningEffort ?? "") === option;
-                  return (
-                    <button
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={selected}
-                      key={option || "off"}
-                      className={selected ? "is-selected" : ""}
-                      onClick={() => onReasoningEffortChange(option === "" ? null : (option as ReasoningEffort))}
-                    >
-                      {REASONING_LABELS[option]}
-                    </button>
-                  );
-                })}
-              </div>
+              {showReasoningEffort && (
+                <>
+                  <div className="composer-model-menu-row is-static">
+                    <span>Effort</span>
+                    <span className="composer-model-menu-value">
+                      {reasoningEffort ? REASONING_LABELS[reasoningEffort] : "Off"}
+                    </span>
+                  </div>
+                  <div className="composer-model-menu-options" role="group" aria-label="Reasoning effort">
+                    {(["", "low", "medium", "high"] as const).map((option) => {
+                      const selected = (reasoningEffort ?? "") === option;
+                      return (
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={selected}
+                          key={option || "off"}
+                          className={selected ? "is-selected" : ""}
+                          onClick={() => onReasoningEffortChange(option === "" ? null : (option as ReasoningEffort))}
+                        >
+                          {REASONING_LABELS[option]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
               <button
                 type="button"
                 className="composer-model-menu-row"

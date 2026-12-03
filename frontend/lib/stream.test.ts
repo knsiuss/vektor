@@ -54,8 +54,8 @@ describe("typewriter pacing", () => {
 
   it("types slowly when caught up and speeds up with a backlog, within a cap", () => {
     expect(revealSize(10)).toBe(2);
-    expect(revealSize(280)).toBe(20);
-    expect(revealSize(100_000)).toBe(40);
+    expect(revealSize(280)).toBe(35);
+    expect(revealSize(100_000)).toBe(240);
   });
 
   it("never splits a surrogate pair", () => {

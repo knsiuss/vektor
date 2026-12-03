@@ -22,6 +22,7 @@ import {
   writeModelChoice,
 } from "@/lib/model-choice";
 import { loadModelCatalog, loadProfiles, loadProviderSetting } from "@/lib/provider-cache";
+import { supportsReasoningEffort } from "@/lib/reasoning";
 import { latestCitedMessageId, sourceBadgeCount } from "@/lib/sources";
 import { streamChat } from "@/lib/stream";
 import { Typewriter } from "@/lib/typewriter";
@@ -211,6 +212,7 @@ export function VektorApp({ initialConversationId }: { initialConversationId?: s
   const [providersLoaded, setProvidersLoaded] = useState(false);
   const selectedModel = modelChoice?.model ?? null;
   const selectedProfileId = modelChoice?.profileId ?? null;
+  const effortSupported = supportsReasoningEffort(selectedModel ?? defaultModel);
   const [documentScope, setDocumentScope] = useState("");
   const [allowMutatingTools, setAllowMutatingTools] = useState(false);
   const [composerValue, setComposerValue] = useState("");
@@ -352,6 +354,11 @@ export function VektorApp({ initialConversationId }: { initialConversationId?: s
       cancelled = true;
     };
   }, [providersLoaded, modelChoice, defaultProvider, connection]);
+
+  useEffect(() => {
+    // A model that takes no effort must not keep a stale "High" from another model.
+    if (!effortSupported && reasoningEffort) setReasoningEffort(null);
+  }, [effortSupported, reasoningEffort]);
 
   useEffect(() => {
     // Wait for hydration so the pre-paint script's saved choice survives the first render.
@@ -639,7 +646,7 @@ export function VektorApp({ initialConversationId }: { initialConversationId?: s
         retrieval_mode: retrievalMode,
         ...(retrievalMode === "explicit" && documentScope ? { document_ids: [documentScope] } : {}),
         allow_mutating_tools: allowMutatingTools || !!approve,
-        reasoning_effort: reasoningEffort,
+        ...(effortSupported && reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
       };
       await streamChat(connection, payload, onEvent, controller.signal);
       if (turn.failure) throw new Error(turn.failure);
@@ -728,6 +735,7 @@ export function VektorApp({ initialConversationId }: { initialConversationId?: s
     documentScope,
     allowMutatingTools,
     reasoningEffort,
+    effortSupported,
     selectedModel,
     selectedProfileId,
     refreshConversations,
@@ -1000,6 +1008,7 @@ export function VektorApp({ initialConversationId }: { initialConversationId?: s
               onAllowMutatingChange={setAllowMutatingTools}
               reasoningEffort={reasoningEffort}
               onReasoningEffortChange={setReasoningEffort}
+              showReasoningEffort={effortSupported}
               onStop={stopChat}
               model={selectedModel ?? defaultModel}
               modelContextLength={modelChoice ? modelChoice.contextLength : defaultContextLength}

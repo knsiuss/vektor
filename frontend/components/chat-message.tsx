@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { memo, useEffect, useId, useState } from "react";
 import Markdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
@@ -151,6 +151,16 @@ function SvgPreview({ value }: { value: string }) {
   );
 }
 
+function StreamingCode({ value }: { value: string }) {
+  // No syntax highlighting while the block is still arriving: re-highlighting a growing
+  // file every frame is what made long code answers feel laggy.
+  return (
+    <div className="code-block is-streaming">
+      <pre className="streaming-code">{value}</pre>
+    </div>
+  );
+}
+
 function preprocessMarkdown(raw: string): string {
   // Normalize \[...\] and \(...\) outside fenced code blocks so remark-math renders them.
   const segments = raw.split(/(```[\s\S]*?```)/g);
@@ -218,7 +228,7 @@ function GroundingWarnings({ grounding }: { grounding: GroundingReport }) {
   );
 }
 
-export function MessageContent({ content }: { content: string }) {
+function MessageContentView({ content, streaming = false }: { content: string; streaming?: boolean }) {
   const normalized = preprocessMarkdown(content);
   return (
     <Markdown
@@ -237,8 +247,18 @@ export function MessageContent({ content }: { content: string }) {
           const language = /language-([\w-]+)/.exec(className || "")?.[1]?.toLowerCase();
           const value = String(children).replace(/\n$/, "");
           if (language === "mermaid") return <MermaidDiagram value={value} />;
-          if (language === "svg") return <SvgPreview value={value} />;
-          if (language || value.includes("\n")) return <CodeBlock language={language} value={value} />;
+          // While the answer is still arriving, show the code being typed; render it once
+          // the fence is complete, so the preview does not flicker through broken frames.
+          if (language === "svg") {
+            return streaming ? <StreamingCode value={value} /> : <SvgPreview value={value} />;
+          }
+          if (language || value.includes("\n")) {
+            return streaming ? (
+              <StreamingCode value={value} />
+            ) : (
+              <CodeBlock language={language} value={value} />
+            );
+          }
           return <code className={className} {...props}>{children}</code>;
         },
         a({ children, ...props }) { return <a {...props} target="_blank" rel="noreferrer">{children}</a>; },
@@ -248,6 +268,10 @@ export function MessageContent({ content }: { content: string }) {
     </Markdown>
   );
 }
+
+// History messages keep the same content string; skip re-parsing them while the live turn
+// rerenders every animation frame.
+export const MessageContent = memo(MessageContentView);
 
 export function ChatMessage({
   message,
@@ -417,7 +441,9 @@ function formatArguments(args: Record<string, unknown> | undefined): string {
         )}
         {!streaming && message.grounding && <GroundingWarnings grounding={message.grounding} />}
         {message.reasoning ? <ReasoningTrace reasoning={message.reasoning} streaming={streaming} /> : null}
-        <div className={streaming ? "markdown is-streaming" : "markdown"}><MessageContent content={message.content} /></div>
+        <div className={streaming ? "markdown is-streaming" : "markdown"}>
+          <MessageContent content={message.content} streaming={streaming} />
+        </div>
         {!streaming && (message.citations as Citation[] | undefined)?.length ? (
           <button
             type="button"

@@ -1,7 +1,9 @@
 /** How many characters to reveal this tick: slow when caught up, faster when a backlog builds. */
 export function revealSize(backlog: number): number {
   if (backlog <= 0) return 0;
-  return Math.min(backlog, Math.max(2, Math.min(40, Math.ceil(backlog / 14))));
+  // A fast model can outrun the animation; draining a large backlog quickly avoids the
+  // answer trailing behind the stream, while small deltas still read like typing.
+  return Math.min(backlog, Math.max(2, Math.min(240, Math.ceil(backlog / 8))));
 }
 
 /** Cut index that never splits a surrogate pair (emoji and other astral characters). */
